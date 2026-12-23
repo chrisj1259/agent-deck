@@ -1,0 +1,470 @@
+import type { AgentInfo } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+import type { Agent, HandOff } from '../types'
+import { duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf } from './logic'
+
+const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
+  id, toolUseIds: [`t-${id}`], brand: 'claude', name: id, model: 'claude-sonnet-5-6', isBackground: true,
+  status: 'running', step: 'Running a command', tokens: 0, start: 0, seen: 0, ...more,
+})
+
+test('an ended child stays under its running parent; ended parents are finished', async () => {
+  const list = [agent('old', { status: 'done', end: 5 }), agent('parent', { start: 1 }),
+    agent('child', { parentId: 'parent', status: 'done', end: 9, start: 2 })]
+  const { running, finished } = grouped(list)
+  expect(running.map(r => `${r.agent.id}:${r.depth}`).join()).toBe('parent:0,child:1')
+  expect(finished.map(r => r.agent.id).join()).toBe('old')
+})
+
+test('quiet starts at two minutes, and never while waiting on a child', async () => {
+  const parent = agent('parent', { step: 'Starting a helper' })
+  expect(isQuiet([parent], parent, 119_999)).toBe(false)
+  expect(timeOf([parent], parent, 148_000)).toBe('Quiet 2m')
+  const list = [parent, agent('child', { parentId: 'parent', seen: 148_000 })]
+  expect(isQuiet(list, parent, 148_000)).toBe(false)
+  expect(lineOf(list, parent)).toBe('Waiting on child')
+  // Busy beside a background child, or ended: its own words stay.
+  expect(lineOf(list, { ...parent, step: 'Reading a file' })).toBe('Reading a file')
+  expect(lineOf(list, { ...parent, status: 'done', step: 'Report' })).toBe('Report')
+})
+
+test('a child goes down with a stopped parent, but not one that ends later or under a finished parent', () => {
+  const list = (more: Partial<Agent>) => [agent('p', more), agent('c', { parentId: 'p' }), agent('g', { parentId: 'c' })]
+  const cut = (more: Partial<Agent>) => ['c', 'g', 'p'].map(id => isCutOff(list(more), list(more).find(a => a.id === id)!, 10_000)).join()
+  expect(cut({ isStopping: true })).toBe('true,true,false')
+  expect(cut({ status: 'stopped', end: 9000 })).toBe('true,true,false')
+  expect(cut({ status: 'stopped', end: 4000 })).toBe('false,false,false')
+  expect(cut({ status: 'done', end: 9000 })).toBe('false,false,false')
+})
+
+test('words', async () => {
+  expect([duration(124_000), tokens(3439), tokens(9956), modelName('claude-haiku-5-5')].join()).toBe('2m 4s,3.4k,10k,Haiku')
+})
+
+test('Council commands name their guests and folder', async () => {
+  const two = guestsOf('S=/x\npython3 "$S/ask.py" codex --brief "$S/My Plan.md" --run-dir "/tmp/my run" &\npython3 "$S/ask.py" gemini --brief b.md --run-dir $S/r &')
+  expect(two.map(g => `${g.seat}|${g.brief}|${g.runDir}`).join()).toBe('codex|my-plan|/tmp/my run,gemini|b|undefined')
+  expect(guestsOf('echo "ask.py codex --run-dir /tmp/elsewhere"').length).toBe(0)
+  expect(guestsOf('cat ask.py').length).toBe(0)
+})
+
+const info = (status: AgentInfo['status'], more: Partial<AgentInfo> = {}) => ({ id: 'a', status, ...more }) as AgentInfo
+
+test('a guest log tells its step, past a cut first line', () => {
+  const tool = '{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"search_web"}}'
+  expect(guestStep(`ut off"}\n${tool}\n`)).toBe('Searching the web')
+  expect(guestStep(`${tool}\n{"step_update":{"step_type":"agent_response"}}`)).toBe('Writing its answer')
+  expect(guestStep('{"type":"item.started","item":{"type":"command_execution"}}')).toBe('Running a command')
+  expect(guestStep('')).toBe(undefined)
+})
+
+test('the engine decides when an agent ends, and may take it back', async () => {
+  const a = agent('a', { start: 1000, seen: 1000 })
+  // A parent whose turn ended while it waits on a child is not done.
+  expect(merge(a, info('waiting'), 9000).status).toBe('waiting')
+  const done = merge(a, info('completed'), 9000)
+  expect(`${done.status} ${done.end}`).toBe('done 9000')
+  // Polled again: the same row, so no second alert and no new end time.
+  expect(merge(done, info('completed'), 12_000)).toBe(done)
+  const again = merge(done, info('running'), 20_000)
+  expect(`${again.status} ${again.start} ${again.end}`).toBe('running 20000 undefined')
+  expect(merge(a, info('killed'), 9000).status).toBe('stopped')
+  expect(merge(a, undefined, 2000)).toBe(a)
+  expect(merge(a, undefined, 9000).status).toBe('done')
+})
+
+test('the model that answered wins over the one asked for', async () => {
+  const usage = [{ model: 'claude-opus-5-6', output_tokens: 40 }] as unknown as AgentInfo['usage']
+  const next = merge(agent('a'), info('running', { usage }), 10)
+  expect(`${modelName(next.model)} ${next.tokens}`).toBe('Opus 40')
+})
+
+const paneProps = {
+  title: 'Agent Deck', isFocused: false, bodyColumns: 46, placement: 'dock',
+  scroll: { offset: 0, bodyRows: 40 }, view: {},
+} as const
+
+test('a Claude agent counts what it read once and what it wrote, and never goes down', () => {
+  const info = (...usage: object[]) => ({ id: 'a', status: 'running', usage }) as unknown as AgentInfo
+  const step = { model: 'claude-haiku-5-5', input_tokens: 200, cache_creation_input_tokens: 62_000, cache_read_input_tokens: 500_000, output_tokens: 251 }
+  const one = merge(agent('a'), info(step), 1)
+  expect(flow(one.tokens, one.input)).toBe('62k in · 251 out')
+  const less = merge(one, info({ ...step, input_tokens: 5, cache_creation_input_tokens: 0, output_tokens: 3 }), 2)
+  expect(flow(less.tokens, less.input)).toBe('62k in · 251 out')
+  expect(flow(251)).toBe('251 out')
+  expect(flow(0)).toBe('')
+})
+
+test('an agent is drawn in the pane and on its chat row, on its real model', async ($, on) => {
+  let now = 1_000_000
+  on('clock.now', () => ({ value: now }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-6', agentId: 'a1' }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer }) as never)
+
+  await $.agent.spawn({
+    tool_use_id: 't1', prompt: 'secret words', description: 'Docs check', subagentType: 'general-purpose', model: 'haiku',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: false, fork: false,
+  })
+  now += 124_000
+
+  const glance = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: { ...paneProps, placement: 'widget', anchoredEdges: [] }, surface: 'desktop' })
+  expect((await glance.find({ type: 'Text', text: /Docs check/ }))?.text).toBe('Docs check')
+  expect((await glance.find({ type: 'Button' })) === undefined).toBe(true)
+  await glance.unmount()
+
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  expect((await pane.find({ type: 'Text', text: /Docs check/ }))?.text).toBe('Docs check')
+  expect((await pane.find({ type: 'Text', text: /Sonnet/ }))?.text).toBe('Sonnet · Starting')
+  await pane.press({ key: 'open-a1' })
+  expect((await pane.find({ type: 'Text', text: /asked for/ }))?.text).toBe('You asked for Haiku; it ran on Sonnet.')
+  await pane.unmount()
+
+  await $.turn.complete({ turnId: 'x', agentId: 'a1', answer: '**All 24 claims hold.**', durationMs: 1, isAborted: false, reason: 'answer' })
+  const chat = (id: string) => $.ui.mount({
+    plugin: 'agent-deck', component: 'ToolUse', requestId: id, surface: 'desktop',
+    props: { tool_use_id: id, tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  const row = await chat('t1')
+  expect((await row.find({ type: 'Text', text: /claims/ }))?.text).toBe('Sonnet · All 24 claims hold.')
+  await row.unmount()
+  const other = await chat('t2')
+  expect((await other.find({ type: 'Text', text: /engine/ })) !== undefined).toBe(true)
+  await other.unmount()
+})
+
+test('a reset names the day only when it is not today', () => {
+  const now = new Date(2026, 11, 23, 9, 0).getTime()
+  expect(/^Resets at 4:20\sPM$/.test(whenOf('Resets', new Date(2026, 11, 23, 16, 20).toISOString(), now))).toBe(true)
+  expect(/^Resets Sat 4:20\sPM$/.test(whenOf('Resets', new Date(2026, 11, 26, 16, 20).toISOString(), now))).toBe(true)
+})
+
+test('with no agents the pane says so, on every surface', async $ => {
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface })
+    expect((await pane.find({ type: 'Text', text: /No agents yet/ })) !== undefined).toBe(true)
+    await pane.unmount()
+  }
+})
+
+test('Stop asks Claude Code to stop that agent', async ($, on) => {
+  const asked: unknown[] = []
+  on('clock.now', () => ({ value: 1 }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'b1' }))
+  on('agent.call', (_, e) => {
+    asked.push(e)
+    return { value: { result: {}, text: 'ok' } } as never
+  })
+  await $.agent.spawn({
+    tool_use_id: 't9', prompt: 'x', description: 'Stop me', subagentType: 'general-purpose', model: 'haiku',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
+  })
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  // Pressed twice: the second press asks for nothing.
+  await Promise.all([pane.press({ key: 'stop-b1' }), pane.press({ key: 'stop-b1' })])
+  expect(JSON.stringify(asked)).toBe('[{"tool":"TaskStop","input":{"task_id":"b1"}}]')
+  expect((await pane.find({ type: 'Text', text: /^Stopping$/ })) !== undefined).toBe(true)
+  await pane.unmount()
+})
+
+test('Stop tells Claude it was the person, before the stop', async ($, on) => {
+  const seen: string[] = []
+  on('clock.now', () => ({ value: 1 }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'b1' }))
+  on('session.append', (_, e, next) => {
+    seen.push(`${e.message.type}: ${JSON.stringify(e.message.content)}`)
+    return next(e)
+  })
+  on('agent.call', () => {
+    seen.push('stop')
+    return { value: { result: {}, text: 'ok' } } as never
+  })
+  await $.agent.spawn({
+    tool_use_id: 't9', prompt: 'x', description: 'Stop me', subagentType: 'general-purpose', model: 'haiku',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
+  })
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  await pane.press({ key: 'stop-b1' })
+  await pane.unmount()
+  expect(seen.length).toBe(2)
+  expect(/^user: .*pressed Stop on .*Stop me/.test(seen[0] ?? '')).toBe(true)
+  expect(seen[1]).toBe('stop')
+})
+
+test('/deck mute is remembered and leaves the pane alone', async ($, on) => {
+  const kept = new Map<string, unknown>()
+  let opened = 0
+  on('store.get', (_, e) => ({ value: kept.get(e.key) }) as never)
+  on('store.set', (_, e) => { kept.set(e.key, e.value); return { value: undefined } as never })
+  on('ui.open', () => { opened++; return { value: { isPlaced: true } } })
+  const run = async () => (await $.command.run({ command: 'deck', args: 'mute' } as never)).text
+  expect(/are off/.test((await run()) ?? '')).toBe(true)
+  expect(kept.get('isMuted')).toBe(true)
+  expect(/are on/.test((await run()) ?? '')).toBe(true)
+  expect(`${kept.get('isMuted')} ${opened}`).toBe('false 0')
+})
+
+const hand = (id: string, more: Partial<HandOff> = {}): HandOff => ({
+  id, session: 's', label: id, before: 5000, after: 1000, usd: 0.004, startedAt: 0, phase: 'done', state: 'Claude got the notes', notes: 'n', detail: null, full: null, ...more,
+})
+
+test('hand-off sizes add up over the finished ones only', () => {
+  expect(sizeOf(hand('a', { after: null }))).toBe('5.0k tokens')
+  expect(handOffTotal([hand('a'), hand('b', { phase: 'working', after: null })])).toBe('5.0k to 1.0k tokens · under $0.01')
+  expect(handOffTotal([])).toBe('')
+})
+
+test('the Hand-offs tab shows this chat only, and is absent without input-router', async ($, on) => {
+  let cards: HandOff[] = []
+  on('clock.now', () => ({ value: 1 }))
+  on('session.id', () => ({ value: 's' }))
+  on('state.get', { plugin: 'input-router' }, () => ({ value: { value: cards, version: 1 } }) as never)
+  const mount = () => $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const bare = await mount()
+  expect((await bare.find({ type: 'Text', text: /^Hand-offs$/ })) === undefined).toBe(true)
+  await bare.unmount()
+  cards = [hand('notes.md'), hand('other.md', { session: 'elsewhere' })]
+  const pane = await mount()
+  await pane.press({ key: 'tab-handoffs' })
+  expect((await pane.find({ type: 'Text', text: /notes\.md/ })) !== undefined).toBe(true)
+  expect((await pane.find({ type: 'Text', text: /other\.md/ })) === undefined).toBe(true)
+  await pane.unmount()
+})
+
+test('a guest finds its run by the folder name, and tells why it failed', () => {
+  const g = agent('g', { brand: 'antigravity', brief: 'plan', start: new Date(2026, 11, 23, 11, 3, 24, 700).getTime() })
+  expect(isRunOf('110324-gemini-plan-5079', g)).toBe(true)
+  expect(isRunOf('104144-gemini-plan-7723', g)).toBe(false)
+  expect(isRunOf('110324-codex-plan-5079', g)).toBe(false)
+  expect(isRunOf('110324-gemini-plan2-5079', g)).toBe(false)
+  expect(runError('agy ended with status ERROR: Individual quota reached. Please upgrade. | stderr: x')).toBe('Individual quota reached')
+  expect(runError(null)).toBe('Council reported an error')
+})
+
+test('Windows paths and command lines are read like the Mac ones', () => {
+  expect(homeOf('C:\\Users\\Sam J\\.claude\\mods\\agent-deck')).toBe('C:/Users/Sam J')
+  expect(homeOf('/Users/user/mods/agent-deck')).toBe('/Users/user')
+  const at = (dir: string) => guestsOf(`python "C:/x/ask.py" codex --brief "D:\\a\\My Plan.md" --run-dir "${dir}"`)[0]
+  expect(`${at('/d/council runs/a')?.runDir}|${at('D:\\council runs\\a')?.runDir}|${at('runs/a')?.runDir}`).toBe('D:/council runs/a|D:/council runs/a|undefined'.replace('D', 'd'))
+  expect(at('/d/x')?.brief).toBe('my-plan')
+  // The person's own Codex, on a number a guest once had.
+  expect(isGuest('"C:\\Program Files\\codex\\codex.exe" exec --json', 'D:/r')).toBe(false)
+  expect(isGuest('node.exe codex.js exec -o "C:\\Users\\Sam J\\r\\one\\r1-answer.md" -', 'c:/Users/Sam J/r/one')).toBe(true)
+  expect(isGuest('node.exe D:\\r\\one\\job.js', 'D:/r/one')).toBe(true)
+  expect(isGuest('C:\\Windows\\explorer.exe', 'D:/r')).toBe(false)
+  // Another run, whose folder only begins the same.
+  expect(isGuest('node.exe D:\\r\\one0\\job.js', 'D:/r/one')).toBe(false)
+})
+
+test('usage adds up per brand, and a relay\'s tokens are never Codex\'s', () => {
+  const guest = (id: string, more: Partial<Agent>) => agent(id, { rounds: 0, brand: 'codex', ...more })
+  const told = (list: Agent[]) => usageOf(list).map(u => `${u.name}: ${u.facts}${u.relay && ` | ${u.relay}`}`).join('; ')
+  expect(told([])).toBe('')
+  expect(told([guest('x', { tokens: 1200 }), agent('a', { tokens: 3000, input: 20_000, cost: 0.5 }), agent('b', { tokens: 439, cost: 0.05 })]))
+    .toBe('Claude: 2 agents · 20k in · 3.4k out · about $0.55; Codex: 1 agent · 1.2k out')
+  const relay = agent('r', { brand: 'codex', tokens: 900, input: 60_000, cost: 0.004 })
+  expect(told([relay])).toBe('Codex: 1 agent | 60k in · 900 out · under $0.01')
+  // What the relay's Codex used, and a run with no count yet, are unknown: the sum says so.
+  expect(told([relay, guest('x', { tokens: 1200 })])).toBe('Codex: 2 agents · at least 1.2k out | 60k in · 900 out · under $0.01')
+  expect(told([guest('g', { brand: 'antigravity', tokens: 0 })])).toBe('Gemini: 1 agent')
+})
+
+const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
+const RESET = Date.UTC(2026, 11, 23, 23) / 1000
+const window = (minutes: number, percent: number, resets = RESET) => ({ used_percent: percent, window_minutes: minutes, resets_at: resets })
+const report = (at: string, limits: unknown) =>
+  JSON.stringify({ timestamp: at, type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: limits } })
+
+test('Codex limits: the newest line wins, named by length, past odd lines', () => {
+  const told = (log: string) => limitsOf(log)?.meters.map(m => `${m.name} ${m.percent}`).join()
+  const good = report('2026-12-23T19:00:00.000Z', { limit_id: 'codex', primary: window(10080, 40.4), secondary: window(300, 3) })
+  expect(told(`ut off"}\n${report('2026-12-23T18:00:00.000Z', { primary: window(300, 99) })}\n${good}\n`)).toBe('Weekly limit 40,5-hour limit 3')
+  // A half-written line, one without limits, another product's limits and a chat that quotes one are passed over.
+  expect(told([good, report('2026-12-23T19:01:00.000Z', null), report('2026-12-23T19:01:00.000Z', { limit_id: 'other', primary: window(300, 88) }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', text: '"token_count"' } }), good.slice(0, 90)].join('\n'))).toBe('Weekly limit 40,5-hour limit 3')
+  // A changed format shows nothing.
+  expect(told(report('2026-12-23T19:00:00.000Z', { primary: { used: 4 }, secondary: window(60, 5) }))).toBe('')
+  expect(told(report('never', { primary: window(300, 5) }))).toBe(undefined)
+  expect(told('')).toBe(undefined)
+})
+
+const spawn = ($: Engine, more: { description?: string; subagentType?: string } = {}) => $.agent.spawn({
+  tool_use_id: 't', prompt: 'x', description: 'Job', subagentType: 'general-purpose', model: 'haiku',
+  provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: false, fork: false, ...more,
+})
+/** The pane's Usage group as text, or nothing. */
+const usageText = async ($: Engine) => {
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const words = (await pane.findAll({ type: 'Text' })).map(t => t.text)
+  await pane.unmount()
+  return words.includes('Usage') ? words.slice(words.indexOf('Usage') + 1).join(' | ') : ''
+}
+
+test('Codex logs are read only for a Codex agent, and the newest report is shown without its expired window', async ($, on) => {
+  const start = new Date(2026, 11, 23, 12).getTime()
+  const at = (before: number) => new Date(start - before).toISOString()
+  const logs: Record<string, { mtimeMs: number; text: string }> = {
+    // Written to last, yet its last report is the older one.
+    'rollout-a.jsonl': { mtimeMs: start - 1000, text: report(at(9e6), { primary: window(300, 77, start / 1000 + 900), secondary: window(10080, 66, start / 1000 + 9000) }) },
+    'rollout-b.jsonl': { mtimeMs: start - 2000, text: report(at(3000), { primary: window(300, 55, start / 1000 - 1), secondary: window(10080, 41, start / 1000 + 9000) }) },
+    'rollout-c.jsonl': { mtimeMs: start - 9000, text: 'never opened' },
+  }
+  const listed: string[] = []
+  const opened: string[] = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on, { now: start })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  let id = 0
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: `m${id++}` }))
+  on('fs.list', (_, e) => {
+    listed.push(e.path)
+    return { value: e.path.replace(/\\/g, '/').endsWith('/.codex/sessions/2026/12/23')
+      ? Object.entries(logs).map(([name, l]) => ({ name, kind: 'file' as const, size: 100_000, mtimeMs: l.mtimeMs, isLink: false })) : [] }
+  })
+  on('fs.read', (_, e) => {
+    const name = e.path.split(/[\\/]/).at(-1)!
+    opened.push(`${name} ${e.offset} ${e.length}`)
+    return { value: logs[name]!.text }
+  })
+  await $.session.start(START)
+  expect(await usageText($)).toBe('')
+  await spawn($)
+  await clock.advance(31_000)
+  expect(listed.length).toBe(0)
+  expect(await usageText($)).toBe('Claude | 1 agent')
+  await spawn($, { subagentType: 'gpt-astra' })
+  await clock.advance(16_000)
+  expect(opened.slice(0, 2).join()).toBe('rollout-a.jsonl 34464 65536,rollout-b.jsonl 34464 65536')
+  expect(opened.some(o => o.startsWith('rollout-c'))).toBe(false)
+  const text = await usageText($)
+  expect(/^Claude \| 1 agent \| Codex \| 1 agent \| Weekly limit \| Resets at 2:30\sPM \| 41% \| Limits last reported at 11:59\sAM$/.test(text)).toBe(true)
+})
+
+test('usage keeps counting agents trimmed off the list, and one that comes back only once', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  const ids = new Set<string>()
+  on('agent.list', () => ({ value: [...ids].map(id => ({ id, status: 'completed', usage: [{ model: 'claude-haiku-5-5', input_tokens: 90, output_tokens: 10 }] })) }) as never)
+  let next = ''
+  on('agent.spawn', () => { ids.add(next); return { model: 'claude-haiku-5-5', agentId: next } })
+  await $.session.start(START)
+  for (let i = 0; i < 104; i++) { next = `n${i}`; await spawn($) }
+  await clock.advance(2000)
+  next = 'late'
+  await spawn($)
+  await clock.advance(2000)
+  expect(await usageText($)).toBe('Claude | 105 agents · 9.4k in · 1.1k out')
+  // n0 was trimmed; more work for it brings it back.
+  next = 'n0'
+  await spawn($)
+  await clock.advance(2000)
+  expect(await usageText($)).toBe('Claude | 105 agents · 9.4k in · 1.1k out')
+})
+
+test('a Council run brings its own tokens; a follow-up round does not', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on, { now: 1_000_000 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('fs.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  const round = { ok: true, model: 'gpt', usage: { input_tokens: 12800, cached_input_tokens: 2800, output_tokens: 512 } }
+  let rounds: unknown[] = []
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? JSON.stringify({ rounds }) : '' }))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  await $.session.start(START)
+  const ask = (id: string) => $.tool.run({ tool: 'Bash', tool_use_id: id, command: 'python3 /x/ask.py codex --brief b.md --run-dir /tmp/r', input: { command: 'python3 /x/ask.py codex --brief b.md --run-dir /tmp/r' } } as never)
+  await ask('q1')
+  rounds = [round]
+  await clock.advance(3000)
+  expect(await usageText($)).toBe('Codex | 1 agent · 10k in · 512 out')
+  await ask('q2')
+  rounds = [round, round]
+  await clock.advance(3000)
+  expect(await usageText($)).toBe('Codex | 2 agents · at least 10k in · 512 out')
+})
+
+test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on, { now: 1_000_000 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('fs.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? '{"rounds":[]}' : e.path.endsWith('round.lock') ? '4242' : '' }))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  let isUp = true
+  on('process.run', (_, e) => {
+    const isPs = e.argv[0] === '/bin/ps'
+    const stdout = isPs ? (isUp ? '4242 codex exec' : '') : isUp ? '"codex.exe","4242","Console","1","9 K"' : 'INFO: No tasks are running which match the specified criteria.'
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  await $.session.start(START)
+  const command = 'python "/x/ask.py" codex --brief b.md --run-dir "/tmp/r"'
+  await $.tool.run({ tool: 'PowerShell', tool_use_id: 'p1', command, input: { command } } as never)
+  const stops = async () => {
+    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+    const button = await pane.find({ type: 'Button', key: 'stop-p1-0' })
+    await pane.unmount()
+    return button !== undefined
+  }
+  await clock.advance(20_000)
+  expect(await stops()).toBe(true)
+  isUp = false
+  await clock.advance(3000)
+  expect(await stops()).toBe(false)
+})
+
+test('model-router\'s move is said in the agent\'s details, with what it saved', async ($, on) => {
+  const move = { agentId: 'm1', from: 'claude-opus-5-6', to: 'claude-haiku-5-5', saved: null as number | null }
+  expect(movedLine(move)).toBe('Model Router moved it from Opus to Haiku.')
+  expect(movedLine({ ...move, saved: 0.12 })).toBe('Model Router moved it from Opus to Haiku, saving about $0.12.')
+  expect(movedLine({ ...move, saved: -0.2 })).toBe('Model Router moved it from Opus to Haiku, costing about $0.20 more.')
+  on('clock.now', () => ({ value: 1 }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'm1' }))
+  on('state.get', { plugin: 'model-router' }, () => ({ value: { value: [move], version: 1 } }) as never)
+  await $.agent.spawn({
+    tool_use_id: 't1', prompt: 'x', description: 'Moved', subagentType: 'general-purpose',
+    provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
+  })
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  await pane.press({ key: 'open-m1' })
+  expect((await pane.find({ type: 'Text', text: /moved it from Opus to Haiku/ })) !== undefined).toBe(true)
+  await pane.unmount()
+})
+
+test('an open hand-off gives its notes and points at the full text, and never runs it', async ($, on) => {
+  const ran: string[] = []
+  on('clock.now', () => ({ value: 1 }))
+  on('session.id', () => ({ value: 's' }))
+  on('state.get', { plugin: 'input-router' }, () => ({ value: { value: [hand('a.command', { detail: '/d/n.md', full: '/x/a.command' }), hand('bare')], version: 1 } }) as never)
+  on('process.run', (_, e) => { ran.push(e.argv.join(' ')); return { value: { exitCode: 0, stdout: '', stderr: '' } } as never })
+  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  await pane.press({ key: 'tab-handoffs' })
+  await pane.press({ key: 'hand-open-a.command' })
+  // The links use the Mac's own opener, so Windows has none.
+  if (/^file:\/\/\/[A-Za-z]:/.test((import.meta as { url?: string }).url ?? '')) expect((await pane.find({ type: 'Button', key: 'hand-notes-a.command' })) === undefined).toBe(true)
+  else {
+    await pane.press({ key: 'hand-notes-a.command' })
+    await pane.press({ key: 'hand-full-a.command' })
+    expect(ran.join('; ')).toBe('/usr/bin/open -t /d/n.md; /usr/bin/open -R /x/a.command')
+  }
+  await pane.press({ key: 'hand-open-bare' })
+  expect((await pane.find({ type: 'Button', key: 'hand-notes-bare' })) === undefined).toBe(true)
+  await pane.unmount()
+})

@@ -1,0 +1,12 @@
+{
+  "name": "agent-deck",
+  "owner": { "name": "chrisj1259" },
+  "description": "Agent Deck, a mod that shows what this session's subagents are doing",
+  "plugins": [
+    {
+      "name": "agent-deck",
+      "source": "./",
+      "description": "Shows this session's subagents, with model, step, time and tokens, in a side pane and on their chat rows"
+    }
+  ]
+}

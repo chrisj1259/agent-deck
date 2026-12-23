@@ -1,0 +1,840 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Agent, HandOff, Limits, Spent } from '../types'
+import { GLYPH, ICON, LOGO } from './icons'
+import {
+  BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
+  stepOf, timeOf, trim, usageOf, whenOf,
+} from './logic'
+import { drawTerminal } from './terminal'
+
+const NAME = 'agent-deck'
+// Heads its section in the app's side panel, beside Connectors and Usage.
+const TITLE = 'Agents'
+const GLANCE_ROWS = 6
+const agentsAtom = atom({ plugin: 'agent-deck', key: 'agents' } as const, [] as Agent[], { shape: 'agents-2' })
+const nowAtom = atom({ plugin: 'agent-deck', key: 'now' } as const, 0)
+const openAtom = atom({ plugin: 'agent-deck', key: 'open' } as const, [] as string[])
+const closedAtom = atom({ plugin: 'agent-deck', key: 'isClosed' } as const, false)
+// Rows trimmed off the list, so Usage still counts the whole session.
+const goneAtom = atom({ plugin: 'agent-deck', key: 'gone' } as const, [] as Spent[], { shape: 'gone-1' })
+const NO_LIMITS: Limits = { at: '', meters: [] }
+const limitsAtom = atom({ plugin: 'agent-deck', key: 'codexLimits' } as const, NO_LIMITS, { shape: 'limits-1' })
+const tabAtom = atom({ plugin: 'agent-deck', key: 'tab' } as const, 'agents' as 'agents' | 'handoffs')
+const noteAtom = atom({ plugin: 'agent-deck', key: 'note' } as const, '')
+
+type $ = EngineInterface
+
+let alerts: string[] = []
+let isPolling = false
+// Rows whose Stop is under way: a second press would only report that the first one worked.
+const stopping = new Set<string>()
+// For /deck-check: what came of the pane opening by itself, of the last Stop and of the last alert.
+let autoOpen = 'not tried'
+let lastStop = 'not pressed'
+let lastAlert = 'none yet'
+// The deck button the person moved to or clicked last.
+let focused: string | undefined
+
+// This mod only watches: a write that fails must never reach the work it watches.
+const patch = ($: $, id: string, change: (a: Agent) => Partial<Agent>) =>
+  update($, agentsAtom, list => list.map(a => (a.id === id ? { ...a, ...change(a) } : a))).catch(() => undefined)
+
+/** Announces the rows that just ended. Only the poll ends a row, so each ending is told once. */
+function announce($: $, ended: Agent[]) {
+  const news = ended.filter(a => a.status === 'failed' || (a.status === 'done' && a.isBackground))
+  if (news.length === 0) return
+  const isFirst = alerts.length === 0
+  alerts.push(...news.map(a => `${a.name} ${a.status === 'failed' ? 'failed' : 'finished'}`))
+  // Several endings within 3 seconds make one alert.
+  if (isFirst)
+    $.clock.after(3000, async () => {
+      const all = alerts
+      alerts = []
+      const text = all.length === 1 ? all[0] : `${all.length} agents ended: ${all.join(', ')}`
+      if (!text || !all.length) return
+      if (await $.store.get('isMuted').catch(() => false)) lastAlert = 'muted'
+      else {
+        const sent = await $.ui.notify(text).catch(err => ({ isSent: false as const, reason: String(err) }))
+        lastAlert = sent.isSent ? `sent (${sent.channel})` : `shown in the app only: ${sent.reason}`
+        // Claude Code 2.1.355 in the desktop app raises no notification for a mod; its toast does show.
+        if (!sent.isSent && sent.reason === 'no-surface') $.ui.toast(text)
+      }
+    })
+}
+
+/** Every agent of the session once: a trimmed one that came back is counted from the list. */
+async function spentRows($: $): Promise<Spent[]> {
+  const list = await read($, agentsAtom)
+  return [...list, ...(await read($, goneAtom)).filter(g => !list.some(a => a.id === g.id))]
+}
+
+async function add($: $, agent: Agent) {
+  let dropped: Spent[] = []
+  await update($, agentsAtom, list => {
+    const old = list.find(a => a.id === agent.id)
+    // A resumed agent keeps its row, its tokens and its first chat row. One that only waited for its helper is spawned again too, and keeps its clock.
+    const row = old ? { ...old, ...agent, ...(isLive(old) ? { start: old.start } : {}), tokens: old.tokens, end: undefined, toolUseIds: [...old.toolUseIds, ...agent.toolUseIds] } : agent
+    const all = [...list.filter(a => a !== old), row]
+    const kept = trim(all)
+    dropped = all.filter(a => !kept.includes(a)).map(({ id, brand, rounds, tokens, input, cost }) => ({ id, brand, rounds, tokens, input, cost }))
+    return kept
+  })
+  if (dropped.length > 0) await update($, goneAtom, gone => [...gone.filter(g => !dropped.some(d => d.id === g.id)), ...dropped])
+  await update($, nowAtom, () => agent.start)
+  if (await read($, closedAtom)) autoOpen = 'skipped, you closed it'
+  else {
+    const opened = await $.ui.open({ id: NAME, title: TITLE, placement: 'widget' }).catch(err => ({ isPlaced: false as const, reason: String(err) }))
+    autoOpen = opened.isPlaced ? 'shown' : `not shown: ${opened.reason}`
+  }
+}
+
+const firstLine = (text: string) =>
+  (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
+
+// ---- Codex and Gemini runs, read from Council's run folder ----
+
+type Meta = { model?: string | null; rounds: { ok?: boolean; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
+const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
+  try {
+    const meta = JSON.parse(await $.fs.read(`${dir}/meta.json`)) as Meta
+    return Array.isArray(meta.rounds) ? meta : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function findRun($: $, a: Agent, taken: Set<string>) {
+  const home = homeOf($.plugin.root)
+  if (!home) return undefined
+  const root = `${home}/.council/runs/${stamp(a.start).day}`
+  return (await $.fs.list(root).catch(() => []))
+    .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
+    .map(r => `${root}/${r.name}`)
+    .sort()
+    .find(dir => !taken.has(dir))
+}
+
+const isWindows = ($: $) => /^[A-Za-z]:/.test($.plugin.root)
+
+/** A live process's own group and command line, or nothing once it has ended. */
+async function processOf($: $, pid: string) {
+  const argv = isWindows($)
+    ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]
+    : ['/bin/ps', '-o', 'pgid=,command=', '-p', pid]
+  const out = (await $.process.run(argv).catch(() => undefined))?.stdout.trim()
+  if (!out) return undefined
+  if (isWindows($)) return { group: pid, command: out }
+  const [, group, command = ''] = /^(\d+)\s+(.*)/s.exec(out) ?? []
+  return { group, command }
+}
+
+/** Whether a process lives. PowerShell takes over half a second to start, too slow for a poll, so Windows asks tasklist. */
+async function isAlive($: $, pid: string) {
+  if (!isWindows($)) return Boolean(await processOf($, pid))
+  const out = await $.process.run(['tasklist.exe', '/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']).catch(() => undefined)
+  // No answer is not an ending.
+  return out?.exitCode !== 0 || out.stdout.includes(`"${pid}"`)
+}
+
+/** Whether the run's own process still lives; a lock left by a crash does not count. */
+async function isRunAlive($: $, dir: string) {
+  for (const file of ['round.lock', 'host.pid']) {
+    const pid = (await $.fs.read(`${dir}/${file}`).catch(() => '')).trim()
+    if (/^\d+$/.test(pid) && (await isAlive($, pid))) return true
+  }
+  return false
+}
+
+async function lastStep($: $, dir: string, round: number) {
+  const path = `${dir}/r${round}-events.jsonl`
+  const size = (await $.fs.stat(path).catch(() => undefined))?.size
+  return size ? guestStep(await $.fs.read(path, { offset: Math.max(0, size - 8000) }).catch(() => '')) : undefined
+}
+
+/** Ends only the guest, as Council's own stop does; Council then records it and Claude hears of it. */
+async function stopGuest($: $, a: Agent): Promise<string> {
+  if (!a.runDir) return 'it is still starting. Try again in a moment.'
+  const pid = (await $.fs.read(`${a.runDir}/round.lock`).catch(() => '')).trim()
+  if (!/^\d+$/.test(pid)) return 'it has already ended.'
+  const guest = await processOf($, pid)
+  // A guest leads its own process group. Anything else may be Claude's own shell or a reused number.
+  if (!guest || guest.group !== pid || !isGuest(guest.command, a.runDir)) return 'it is still starting. Try again in a moment.'
+  const argv = isWindows($) ? ['taskkill.exe', '/PID', pid, '/T', '/F'] : ['/bin/kill', '-TERM', '--', `-${pid}`]
+  const done = await $.process.run(argv).catch(err => ({ exitCode: 1, stderr: String(err) }))
+  return done.exitCode === 0 ? '' : done.stderr || 'the system refused.'
+}
+
+async function pollGuests($: $, now: number) {
+  const list = await read($, agentsAtom)
+  const taken = new Set(list.flatMap(a => a.runDir ?? []))
+  for (const a of list.filter(g => g.rounds !== undefined && isLive(g))) {
+    const runDir = a.runDir ?? (await findRun($, a, taken))
+    if (runDir) taken.add(runDir)
+    const meta = runDir ? await readMeta($, runDir) : undefined
+    if (!runDir || !meta) {
+      // Which run it is cannot be told, so its plain Bash row is the honest one.
+      if (now - a.start > 60_000) await update($, agentsAtom, all => all.filter(x => x.id !== a.id))
+      continue
+    }
+    const round = meta.rounds[a.rounds ?? 0]
+    const files = await $.fs.list(runDir).catch(() => [])
+    const seen = Math.max(a.seen, ...files.filter(f => f.name.endsWith('-events.jsonl')).map(f => f.mtimeMs))
+    const model = round?.model ?? meta.model ?? a.model
+    const isDead = !round && now - a.start > 10_000 && !(await isRunAlive($, runDir))
+    if (!round && !isDead) {
+      const step = (await lastStep($, runDir, (a.rounds ?? 0) + 1)) ?? a.step
+      if (runDir !== a.runDir || seen !== a.seen || model !== a.model || step !== a.step) await patch($, a.id, () => ({ runDir, seen, model, step }))
+      continue
+    }
+    const status = isDead || (a.isStopping && !round?.ok) ? 'stopped' : round?.ok ? 'done' : 'failed'
+    const answer = round?.ok ? (await $.fs.read(`${runDir}/r${(a.rounds ?? 0) + 1}-answer.md`).catch(() => '')).replace(/[#*`\s]+/g, ' ').trim().slice(0, 500) : ''
+    const step = a.isStopping && status === 'stopped' ? a.step : isDead ? 'Ended early' : round?.ok ? answer || 'Answer ready' : runError(round?.error)
+    // A follow-up round may report its whole conversation's tokens again, so only a first round's count is sure.
+    const use = a.rounds === 0 ? round?.usage : undefined
+    const spent = Number(use?.output_tokens) || 0
+    // Codex counts reused text inside its input. Gemini reports it apart, so there is nothing to take off.
+    const input = Math.max(0, (Number(use?.input_tokens) || 0) - (Number(use?.cached_input_tokens) || 0))
+    await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input }))
+    announce($, [{ ...a, status }])
+  }
+}
+
+// ---- Timers ----
+
+async function pollAgents($: $, now: number) {
+  const infos = new Map((await $.agent.list()).map(i => [i.id, i]))
+  const isSame = (await read($, agentsAtom)).every(a => merge(a, infos.get(a.id), now) === a)
+  if (isSame) return
+  let ended: Agent[] = []
+  await update($, agentsAtom, list => {
+    const merged = list.map(a => merge(a, infos.get(a.id), now))
+    const all = merged.map((a, i) => (isLive(list[i]!) && a.status === 'done' && !infos.has(a.id) && isCutOff(merged, a, now) ? { ...a, status: 'stopped' as const } : a))
+    ended = all.filter((a, i) => isLive(list[i]!) && !isLive(a))
+    return all
+  })
+  announce($, ended)
+}
+
+/** Codex writes its plan limits to its own logs. Only the ends of the newest logs are read, and only the limits are kept. */
+async function readCodexLimits($: $, now: number): Promise<Limits> {
+  const home = homeOf($.plugin.root)
+  let best = NO_LIMITS
+  if (!home) return best
+  // A log stays in the folder of the day it began. No limit outlives a week.
+  const days = Array.from({ length: 8 }, (_, i) => stamp(now - i * 86_400_000).day)
+  const files = (await Promise.all(days.map(async day => {
+    const dir = `${home}/.codex/sessions/${day.slice(0, 4)}/${day.slice(4, 6)}/${day.slice(6)}`
+    return (await $.fs.list(dir).catch(() => []))
+      .filter(f => f.kind === 'file' && /^rollout-.*\.jsonl$/.test(f.name))
+      .map(f => ({ ...f, path: `${dir}/${f.name}` }))
+  }))).flat().sort((a, b) => b.mtimeMs - a.mtimeMs)
+  // shortcut: 8 logs, the last 64 KB of each; raise it if the bars go missing while many Codex chats run at once.
+  for (const f of files.slice(0, 8)) {
+    // Nothing in a log is newer than its last write.
+    if (best.at && Date.parse(best.at) >= f.mtimeMs) break
+    const found = limitsOf(await $.fs.read(f.path, { offset: Math.max(0, f.size - 65_536), length: 65_536 }).catch(() => ''))
+    if (found && found.at > best.at) best = found
+  }
+  return { ...best, meters: best.meters.filter(m => Date.parse(m.resetsAt) > now) }
+}
+
+async function measure($: $, now: number) {
+  if (!(await spentRows($)).some(a => a.brand === 'codex')) return
+  const limits = await readCodexLimits($, now)
+  if (JSON.stringify(limits) === JSON.stringify(await read($, limitsAtom))) return
+  await update($, nowAtom, () => now)
+  await update($, limitsAtom, () => limits)
+}
+
+async function tick($: $, count: number) {
+  if (isPolling) return
+  isPolling = true
+  try {
+    const now = await $.clock.now()
+    if ((await read($, agentsAtom)).some(isLive)) {
+      await update($, nowAtom, () => now)
+      await pollAgents($, now)
+      if (count % 2 === 0) await pollGuests($, now)
+    }
+    if (count % 15 === 0) await measure($, now)
+  } finally {
+    isPolling = false
+  }
+}
+
+/**
+ * Tells whoever gets the agent's result that the person ended it, or Claude reads the ending as a failure.
+ * Sent before the stop, so it is there when the ending wakes Claude; the words stay true if the stop is refused.
+ */
+async function tellStop($: $, a: Agent) {
+  const text = `The user pressed Stop on "${a.name}" in the Agent Deck. If it ended early, that was their choice, not a failure, even where the system says it was stopped by Claude. Do not restart it unless they ask.`
+  const message = { type: 'user' as const, content: [{ type: 'text' as const, text }] }
+  const tell = (agentId?: string) => $.session.append({ message, ...(agentId ? { agentId } : {}) }).then(r => !r.deny, () => false)
+  // A parent that has ended takes no message; the main chat then gets the result.
+  if (!(a.parentId && (await tell(a.parentId)))) await tell()
+}
+
+async function stop($: $, id: string) {
+  if (stopping.has(id)) return
+  stopping.add(id)
+  try {
+    await stopOnce($, id)
+  } finally {
+    stopping.delete(id)
+  }
+}
+
+async function stopOnce($: $, id: string) {
+  const agent = (await read($, agentsAtom)).find(a => a.id === id)
+  if (agent?.isStopping || (agent && !isLive(agent))) return
+  lastStop = 'pressed, no answer yet'
+  await update($, noteAtom, () => '')
+  // Through the main conversation's own rules: a deny rule of the person's still holds.
+  const viaClaude = async () => {
+    const ran = await $.agent.call({ tool: 'TaskStop', input: { task_id: id } }).catch(err => ({ deny: String(err) }))
+    return ran.deny ?? ('isError' in ran && ran.isError ? ran.text || 'it reported an error' : '')
+  }
+  if (agent) await tellStop($, agent)
+  const guest = agent?.rounds === undefined ? undefined : agent
+  const why = guest ? await stopGuest($, guest) : await viaClaude()
+  lastStop = why ? `refused: ${why}` : 'accepted'
+  if (why) await update($, noteAtom, () => `Could not stop it: ${why} You can ask Claude to stop it.`)
+  // The row says Stopped once the engine does.
+  else await patch($, id, () => ({ isStopping: true }))
+}
+
+/** When a focused button goes away, the terminal puts the focus on the one now in its place without a word. A Stop reached so needs a second press. */
+async function stopChosen($: $, id: string) {
+  if (focused === `stop-${id}`) {
+    await update($, noteAtom, () => '')
+    return stop($, id)
+  }
+  focused = `stop-${id}`
+  const name = (await read($, agentsAtom)).find(a => a.id === id)?.name
+  await update($, noteAtom, () => `Press Stop again to stop "${name}".`)
+}
+
+async function toggle($: $, id: string) {
+  await update($, noteAtom, () => '')
+  await update($, openAtom, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
+}
+
+/** Shows a hand-off's text. A full result can be any file, a script too, so it is only pointed at, never opened. */
+async function openFile($: $, path: string, how: '-t' | '-R') {
+  const ran = await $.process.run(['/usr/bin/open', how, path]).catch(err => ({ exitCode: 1, stderr: String(err) }))
+  if (ran.exitCode !== 0) await update($, noteAtom, () => `Could not open the file: ${ran.stderr.trim() || 'the system refused.'}`)
+}
+
+/** The agents model-router moved, by id. Empty without that mod. */
+async function readMoves($: $) {
+  const got = await $.state.get({ plugin: 'model-router', key: 'moves' } as const).catch(() => undefined)
+  return new Map((got?.value ?? []).map(m => [m.agentId, m]))
+}
+
+async function view($: $, id?: string) {
+  const { deny } = await $.ui.view(id ? { agentId: id } : {})
+  if (deny) await update($, noteAtom, () => `Could not open the transcript: ${deny}`)
+}
+
+// A guest has no Claude transcript, so its chat row opens its details in the deck.
+async function showInDeck($: $, id: string) {
+  await update($, openAtom, ids => [...ids.filter(x => x !== id), id])
+  await update($, tabAtom, () => 'agents')
+  await update($, closedAtom, () => false)
+  await $.ui.open({ id: NAME, title: TITLE })
+}
+
+// Neutral greys that match the app's card (3%) and separator (10%) in dark and light.
+const FILL = 'rgba(128,128,128,0.07)'
+/** The app's own picked tab: 28 px high, 8 px corners, 12 px sides (11 beside the clear border). */
+const PICKED = { borderStyle: 'single', borderColor: 'rgba(128,128,128,0)', backgroundColor: 'rgba(128,128,128,0.25)', paddingX: 1.31, paddingY: 0 } as const
+const LINE = 'rgba(128,128,128,0.22)'
+const CLEAR = 'rgba(128,128,128,0)'
+const SIDE = 1.42
+/** One logo and its gap, so a helper starts under its parent's name. */
+const STEP = 2.83
+const TEXT_GLYPH = { down: '▾', right: '▸', arrow: '→' }
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.command.register({ name: 'deck', description: 'Show or hide the Agent Deck. mute: turn its alerts off or on', argumentHint: '[mute]' })
+    await $.command.register({ name: 'deck-check', description: 'Print what the Agent Deck recorded, for testing' })
+    let count = 0
+    $.clock.every(1000, () => tick($, count++).catch(() => undefined))
+    return started
+  })
+
+  // A clear or a resume brings another conversation, with none of these agents.
+  on('session.load', async ($, e, next) => {
+    const before = await $.session.id()
+    const loaded = await next(e)
+    if ((await $.session.id()) === before) return loaded
+    alerts = []
+    await update($, agentsAtom, () => []).catch(() => undefined)
+    await update($, goneAtom, () => []).catch(() => undefined)
+    await update($, limitsAtom, () => NO_LIMITS).catch(() => undefined)
+    await update($, openAtom, () => []).catch(() => undefined)
+    await update($, noteAtom, () => '').catch(() => undefined)
+    return loaded
+  }).catch(($, e, next) => next(e))
+
+  // ---- What each agent does ----
+
+  on('agent.spawn', async ($, e, next) => {
+    const start = await $.clock.now()
+    const made = await next(e)
+    if (made.deny === undefined && made.agentId)
+      await add($, {
+        id: made.agentId,
+        toolUseIds: [e.tool_use_id],
+        ...(e.parentAgentId ? { parentId: e.parentAgentId } : {}),
+        brand: /astra|codex|gpt/i.test(e.subagentType) ? 'codex' : 'claude',
+        name: e.description || e.subagentType,
+        model: made.model,
+        ...(e.model ? { asked: e.model } : {}),
+        isBackground: e.background === true,
+        status: 'running',
+        step: 'Starting',
+        tokens: 0,
+        start,
+        seen: start,
+      }).catch(() => undefined)
+    return made
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    if (!e.agentId) return yield* next(e)
+    const id = e.agentId
+    const began = await $.clock.now()
+    // A step of an ended agent means it was given more work.
+    await patch($, id, a => ({ seen: began, step: 'Thinking', ...(isLive(a) ? {} : { status: 'running', start: began, end: undefined }) }))
+    const done = yield* next(e)
+    const seen = await $.clock.now()
+    const tool = done.toolUses.at(-1)?.name
+    await patch($, id, () => ({ seen, step: tool ? stepOf(tool) : firstLine(done.answer) || 'Finishing' }))
+    return done
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const line = firstLine(e.answer)
+    if (e.agentId && line) await patch($, e.agentId, () => ({ step: line }))
+    return next(e)
+  })
+
+  // Runs only once the command is allowed. The shells alone: a hook over every tool changes how some of them run.
+  on('tool.run', { tool: /^(Bash|PowerShell)$/ }, async ($, e, next) => {
+    // The PowerShell tool exists on Windows only, so its input is not in every machine's types.
+    const { command, description } = e as { command: string; description?: string }
+    const guests = guestsOf(command)
+    for (const [i, guest] of guests.entries()) {
+      const start = await $.clock.now()
+      const before = guest.runDir ? await readMeta($, guest.runDir) : undefined
+      await add($, {
+        id: `${e.tool_use_id}-${i}`,
+        toolUseIds: [e.tool_use_id],
+        ...(e.agentId ? { parentId: e.agentId } : {}),
+        brand: guest.seat === 'codex' ? 'codex' : 'antigravity',
+        // Claude's own words for the command tell two Codex rows apart; one command with two guests has only one.
+        name: (guests.length === 1 && description) || `${guest.seat === 'codex' ? 'Codex' : 'Gemini'} second opinion`,
+        model: '',
+        isBackground: true,
+        status: 'running',
+        step: 'Working',
+        tokens: 0,
+        start,
+        seen: start,
+        ...(guest.runDir ? { runDir: guest.runDir } : {}),
+        brief: guest.brief,
+        rounds: before?.rounds.length ?? 0,
+      }).catch(() => undefined)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // ---- Commands and presses ----
+
+  on('command.run', { command: 'deck' }, async ($, e) => {
+    if (e.args.trim().toLowerCase() === 'mute') {
+      const isMuted = !(await $.store.get('isMuted'))
+      await $.store.set('isMuted', isMuted)
+      return { text: isMuted ? 'Agent Deck alerts are off. Type /deck mute to turn them on.' : 'Agent Deck alerts are on.', isTextDisplayOnly: true }
+    }
+    const isOpen = (await $.ui.panes()).some(p => p.id === NAME && p.isPlaced)
+    await update($, closedAtom, () => isOpen)
+    if (isOpen) await $.ui.close({ id: NAME })
+    else await $.ui.open({ id: NAME, title: TITLE })
+    return { text: isOpen ? 'Agent Deck closed.' : 'Agent Deck opened.', isTextDisplayOnly: true }
+  })
+
+  on('command.run', { command: 'deck-check' }, async $ => {
+    const list = await read($, agentsAtom)
+    const now = await $.clock.now()
+    const moves = await readMoves($)
+    const rows = list.map(a =>
+      [a.name, a.brand, a.status, `model ${a.model || 'unknown'}`, `asked ${a.asked ?? '-'}`, `${flow(a.tokens, a.input) || 'no tokens yet'}`,
+        timeOf(list, a, now), a.parentId ? 'nested' : 'top', lineOf(list, a), ...(moves.has(a.id) ? [movedLine(moves.get(a.id)!)] : [])].join(' | '))
+    const usage = usageOf(await spentRows($)).map(u => `${u.name} ${u.facts}${u.relay && ` (Claude relay: ${u.relay})`}`).join(', ')
+    const limits = (await read($, limitsAtom)).meters.map(m => `${m.name} ${m.percent}%`).join(', ')
+    const { version } = await $.session.version()
+    return {
+      isTextDisplayOnly: true,
+      text: [`Agent Deck 0.8.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+        `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
+        `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
+        `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
+    }
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === NAME && e.origin.kind === 'person') await update($, closedAtom, () => true)
+    return next(e)
+  })
+
+  on('ui.focus', { requestId: NAME }, async ($, e, next) => {
+    const moved = await next(e)
+    if (!moved.deny) focused = e.element
+    return moved
+  })
+
+  // ---- The pane ----
+
+  // Sizes copy the app's own Background tasks pane: 44 px cards, 36 px inner rows, 12 px sides, 32 px between sections.
+  // Widths count characters (about 8.5 px), heights count lines (20 px), vertical spacing counts half lines.
+
+  on('ui.render', { component: 'Pane', requestId: NAME }, async ($, e) => {
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button } = els
+    const Svg = 'Svg' in els ? els.Svg : undefined
+    const list = await read($, agentsAtom)
+    const now = await read($, nowAtom)
+    const open = await read($, openAtom)
+    const usage = usageOf(await spentRows($))
+    const limits = await read($, limitsAtom)
+    const note = await read($, noteAtom)
+    const { running, finished } = grouped(list)
+    const sid = await $.session.id().catch(() => '')
+    const cards = await $.state.get({ plugin: 'input-router', key: 'cards' } as const).catch(() => undefined)
+    const handOffs = (cards?.value ?? []).filter(c => c.session === sid).reverse()
+    const moves = await readMoves($)
+    // Without input-router there is nothing to switch to, so no tabs.
+    const isHandOffs = handOffs.length > 0 && (await read($, tabAtom)) === 'handoffs'
+
+    if (e.surface === 'terminal') {
+      return drawTerminal($.ui.resolve(e), {
+        list, now, open, usage, limits, note, handOffs, isHandOffs, moves,
+        isInline: e.props.placement === 'inline', canOpenFiles: !isWindows($), isViewing: !!e.props.view.agentId,
+        toggle: id => toggle($, id), 
+        // Without the keyboard the press is a click, and a click means what it hits.
+        stop: id => (e.props.isFocused ? stopChosen($, id) : stop($, id)), view: id => view($, id),
+        pick: tab => update($, tabAtom, () => tab), openFile: (path, how) => openFile($, path, how),
+      })
+    }
+
+    const glyph = (kind: keyof typeof GLYPH) =>
+      Svg ? <Svg source={GLYPH[kind]} alt="" width={12} height={12} /> : <Text dimColor>{TEXT_GLYPH[kind]}</Text>
+    const line = <Box height={0.05} marginX={SIDE} backgroundColor={LINE} />
+    // A round border is the one way to get the app's 12 px corners; it stays clear so only the fill shows.
+    const card = Svg ? { borderStyle: 'round', borderColor: CLEAR, backgroundColor: FILL, paddingX: 0, paddingY: 0, overflow: 'hidden' } as const : {}
+
+    const row = ({ agent: a, depth }: { agent: Agent; depth: number }) => {
+      const isOpen = open.includes(a.id)
+      const live = isLive(a)
+      const who = a.brand === 'claude' ? modelName(a.model) : BRAND[a.brand]
+      const quiet = isQuiet(list, a, now)
+      const tone = quiet ? 'warning' : a.status === 'failed' ? 'error' : undefined
+      const time = a.status === 'failed' ? 'Failed' : a.status === 'stopped' ? 'Stopped' : timeOf(list, a, now)
+      const canStop = live && a.isBackground && !a.isStopping
+      const left = SIDE + depth * STEP
+      const facts = [
+        live ? '' : who,
+        a.status === 'failed' || a.status === 'stopped' ? duration((a.end ?? now) - a.start) : '',
+        isRelay(a) && (a.tokens || a.input) ? `Relay ${flow(a.tokens, a.input)}` : flow(a.tokens, a.input),
+        a.cost ? price(a.cost) : '',
+      ].filter(Boolean).join(' · ')
+      const move = moves.get(a.id)
+      const notes = [
+        move ? movedLine(move) : '',
+        isRelay(a) ? `Relayed by ${modelName(a.model)}.` : '',
+        a.asked && modelName(a.asked) !== modelName(a.model) ? `You asked for ${modelName(a.asked)}; it ran on ${modelName(a.model)}.` : '',
+        a.rounds !== undefined ? `Claude asked it with the Council plugin.${a.model ? ` Model: ${a.model}.` : ''}` : '',
+      ].filter(Boolean).join(' ')
+      return (
+        <Box key={`row-${a.id}`} flexDirection="column">
+          {depth > 0 && line}
+          {/* The app shrinks a card to its text unless its parent is a column. Stop lies over the row, so the hover fills the card. */}
+          <Box flexDirection="column">
+              <Button key={`open-${a.id}`} plain label={`${a.name}, ${who}, details`} onPress={() => toggle($, a.id)}>
+                <Box flexDirection="row" gap="xs" alignItems="center" width="100%" minHeight={depth ? 1.8 : 2.2}
+                  paddingLeft={left} paddingRight={canStop ? 5.6 : SIDE} paddingY={live ? (depth ? 0.6 : 0.8) : 0}>
+                  {Svg && <Svg source={LOGO[a.brand]} alt={BRAND[a.brand]} width={16} height={16} />}
+                  <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                    <Box flexDirection="row" gap={0.6} alignItems="center" minWidth={0}>
+                      <Box flexShrink={1} minWidth={0}>
+                        <Text wrap="truncate-end" {...(depth ? { size: 'footnote' } : live ? { weight: 'medium' } : {})}>{a.name}</Text>
+                      </Box>
+                      <Box flexShrink={0}>{glyph(isOpen ? 'down' : 'right')}</Box>
+                    </Box>
+                    {live && <Text size="footnote" dimColor wrap="truncate-end">{`${who} · ${lineOf(list, a)}`}</Text>}
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text size="footnote" tabular {...(tone ? { color: tone } : { dimColor: true })}>{time}</Text>
+                  </Box>
+                </Box>
+              </Button>
+            {canStop && (
+              <Box position="absolute" right={0.7} top={depth ? 0.65 : 0.83}>
+                <Button key={`stop-${a.id}`} plain label="Stop" onPress={() => stop($, a.id)}>
+                  <Text size="footnote" dimColor>Stop</Text>
+                </Button>
+              </Box>
+            )}
+          </Box>
+          {isOpen && (
+            <Box flexDirection="column" gap={0.4} paddingLeft={left + STEP} paddingRight={SIDE} paddingTop={live ? 0.4 : 0} paddingBottom={1.2}>
+              {!live && <Text size="footnote" maxLines={6}>{`${a.status === 'stopped' ? 'Last step: ' : ''}${lineOf(list, a)}`}</Text>}
+              {facts && <Text size="footnote" dimColor tabular>{facts}</Text>}
+              {notes && <Text size="footnote" dimColor>{notes}</Text>}
+            </Box>
+          )}
+          {isOpen && a.rounds === undefined && line}
+          {isOpen && a.rounds === undefined && (
+            <Button key={`view-${a.id}`} plain label={`View transcript of ${a.name}`} onPress={() => view($, a.id)}>
+              <Box flexDirection="row" gap={0.6} alignItems="center" width="100%" height={1.8} paddingLeft={left + STEP} paddingRight={SIDE}>
+                <Text size="footnote" dimColor>View transcript</Text>
+                {glyph('arrow')}
+              </Box>
+            </Button>
+          )}
+        </Box>
+      )
+    }
+
+    const title = (words: string, count: number) => (
+      <Box flexDirection="row" gap={0.5} height={1} alignItems="center">
+        <Text size="footnote" dimColor>{words}</Text>
+        <Text size="footnote" dimColor tabular>{String(count)}</Text>
+      </Box>
+    )
+    // A family is a top row and its helpers. It shares one card.
+    const families = (rows: ReturnType<typeof grouped>['running']) => {
+      const all: (typeof rows)[] = []
+      for (const r of rows) r.depth === 0 || !all.length ? all.push([r]) : all[all.length - 1]!.push(r)
+      return all
+    }
+    // The app's side panel gives a pane its small form, under its own heading and beside its own Usage.
+    if (e.props.placement === 'widget') {
+      const rows = [...running, ...finished]
+      return (
+        <Box flexDirection="column">
+          {rows.length === 0 && <Text dimColor>No agents yet</Text>}
+          {rows.slice(0, GLANCE_ROWS).map(({ agent: a, depth }) => {
+            const tone = isQuiet(list, a, now) ? 'warning' : a.status === 'failed' ? 'error' : undefined
+            return (
+              <Box key={`glance-${a.id}`} flexDirection="row" gap="xs" alignItems="center" width="100%" height={Svg ? 1.6 : 1} paddingLeft={depth * STEP}>
+                {Svg && <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />}
+                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text wrap="truncate-end" {...(isLive(a) ? {} : { dimColor: true })}>{a.name}</Text></Box>
+                <Box flexShrink={0}>
+                  <Text size="footnote" tabular {...(tone ? { color: tone } : { dimColor: true })}>
+                    {a.status === 'failed' ? 'Failed' : a.status === 'stopped' ? 'Stopped' : timeOf(list, a, now)}
+                  </Text>
+                </Box>
+              </Box>
+            )
+          })}
+          {rows.length > GLANCE_ROWS && <Text dimColor>{`${rows.length - GLANCE_ROWS} more`}</Text>}
+        </Box>
+      )
+    }
+
+    const familyCards = (all: ReturnType<typeof families>) =>
+      all.map(f => <Box key={`card-${f[0]!.agent.id}`} flexDirection="column" {...card}>{f.map(row)}</Box>)
+
+    const tab = (key: 'agents' | 'handoffs', words: string) => {
+      const isOn = isHandOffs === (key === 'handoffs')
+      return (
+        <Button key={`tab-${key}`} plain label={isOn ? `${words}, selected` : words} onPress={() => update($, tabAtom, () => key)}>
+          <Box height={1.4} alignItems="center" {...(isOn && Svg ? PICKED : { paddingX: SIDE })}>
+            <Text {...(Svg || isOn ? {} : { dimColor: true })}>{words}</Text>
+          </Box>
+        </Button>
+      )
+    }
+
+    const handOff = (c: HandOff) => {
+      const isOpen = open.includes(`h-${c.id}`)
+      const isReading = c.phase === 'working'
+      const time = isReading ? 'Reading' : c.phase === 'failed' ? 'Failed' : new Date(c.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+      const cost = c.usd === null ? '' : price(c.usd)
+      return (
+        <Box key={`hand-${c.id}`} flexDirection="column" {...card}>
+          <Box flexDirection="column">
+            <Button key={`hand-open-${c.id}`} plain label={`${c.label}, details`} onPress={() => toggle($, `h-${c.id}`)}>
+              <Box flexDirection="row" gap="xs" alignItems="center" width="100%" minHeight={2.2} paddingX={SIDE} paddingY={0.8}>
+                <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Box flexDirection="row" gap={0.6} alignItems="center" minWidth={0}>
+                    <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{c.label}</Text></Box>
+                    <Box flexShrink={0}>{glyph(isOpen ? 'down' : 'right')}</Box>
+                  </Box>
+                  <Text size="footnote" dimColor tabular wrap="truncate-end">{sizeOf(c)}</Text>
+                </Box>
+                <Box flexShrink={0}>
+                  <Text size="footnote" tabular {...(c.phase === 'failed' ? { color: 'error' } : { dimColor: true })}>{time}</Text>
+                </Box>
+              </Box>
+            </Button>
+          </Box>
+          {isOpen && (
+            <Box flexDirection="column" gap={0.4} paddingX={SIDE} paddingBottom={1.2}>
+              {c.notes && <Text size="footnote" maxLines={12}>{c.notes}</Text>}
+              <Text size="footnote" dimColor>{[c.state, cost && `Haiku ${cost}`].filter(Boolean).join(' · ')}</Text>
+              {(c.detail || c.full) && !isWindows($) && (
+                <Box flexDirection="row" gap={1.2}>
+                  {c.detail && <Button key={`hand-notes-${c.id}`} plain label="Open notes" onPress={() => openFile($, c.detail!, '-t')}><Text size="footnote" dimColor>Open notes</Text></Button>}
+                  {c.full && <Button key={`hand-full-${c.id}`} plain label="Show full text in Finder" onPress={() => openFile($, c.full!, '-R')}><Text size="footnote" dimColor>Show full text in Finder</Text></Button>}
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    const ended = families(finished)
+    const isFolded = open.includes('fold-Finished')
+    const shown = open.includes('all-Finished') ? ended : ended.slice(0, 5)
+    return (
+      <Box flexDirection="column" gap={handOffs.length > 0 ? 1.6 : 3.2}>
+        {handOffs.length > 0 && (
+          <Box flexDirection="row">{tab('agents', 'Agents')}{tab('handoffs', 'Hand-offs')}</Box>
+        )}
+        <Box flexDirection="column" gap={3.2}>
+        {isHandOffs && (
+          <Box flexDirection="column" gap="xs">
+            <Box flexDirection="row" gap="xs" justifyContent="space-between" height={1} alignItems="center">
+              <Box flexShrink={0}>{title('Read by Haiku', handOffs.length)}</Box>
+              <Box flexShrink={1} minWidth={0}><Text size="footnote" dimColor tabular wrap="truncate-end">{handOffTotal(handOffs)}</Text></Box>
+            </Box>
+            {(open.includes('all-hand') ? handOffs : handOffs.slice(0, 8)).map(handOff)}
+            {!open.includes('all-hand') && handOffs.length > 8 && (
+              <Box flexDirection="row">
+                <Button key="all-hand" plain dimColor onPress={() => toggle($, 'all-hand')}>{`Show ${handOffs.length - 8} more`}</Button>
+              </Box>
+            )}
+          </Box>
+        )}
+        {!isHandOffs && list.length === 0 && (
+          <Box justifyContent="center" paddingTop={3}><Text dimColor>No agents yet. They appear here when Claude starts one.</Text></Box>
+        )}
+        {note && <Text size="footnote" color="error">{note}</Text>}
+        {!isHandOffs && running.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            {title('Running', running.length)}
+            {familyCards(families(running))}
+          </Box>
+        )}
+        {!isHandOffs && finished.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Box flexDirection="row" marginLeft={-0.7}>
+              <Button key="fold-Finished" plain label={`Finished, ${finished.length}`} onPress={() => toggle($, 'fold-Finished')}>
+                <Box flexDirection="row" gap={0.6} alignItems="center" paddingX={0.7}>
+                  {title('Finished', finished.length)}
+                  {glyph(isFolded ? 'right' : 'down')}
+                </Box>
+              </Button>
+            </Box>
+            {!isFolded && familyCards(shown)}
+            {!isFolded && shown.length < ended.length && (
+              <Box flexDirection="row">
+                <Button key="all-Finished" plain dimColor onPress={() => toggle($, 'all-Finished')}>{`Show ${ended.length - shown.length} more`}</Button>
+              </Box>
+            )}
+          </Box>
+        )}
+        {!isHandOffs && usage.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Box height={1} alignItems="center"><Text size="footnote" dimColor>Usage</Text></Box>
+            {usage.map(u => (
+              <Box key={`usage-${u.brand}`} flexDirection="column" {...card}>
+                <Box flexDirection="column" gap={1.2} paddingX={SIDE} paddingY={0.8}>
+                  <Box flexDirection="row" gap="xs" alignItems="center">
+                    {Svg && <Svg source={LOGO[u.brand]} alt="" width={16} height={16} />}
+                    <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                      <Text>{u.name}</Text>
+                      <Text size="footnote" dimColor tabular>{u.facts}</Text>
+                      {u.relay && <Text size="footnote" dimColor tabular>{`Claude relay: ${u.relay}`}</Text>}
+                    </Box>
+                  </Box>
+                  {u.brand === 'codex' && limits.meters.map(m => (
+                    <Box key={m.name} flexDirection="column" gap={0.8}>
+                      <Box flexDirection="row" gap="xs">
+                        <Box flexGrow={1} flexShrink={0}><Text size="footnote">{m.name}</Text></Box>
+                        <Box flexShrink={1} minWidth={0}><Text size="footnote" dimColor tabular wrap="truncate-end">{whenOf('Resets', m.resetsAt, now)}</Text></Box>
+                        <Text size="footnote" tabular>{`${m.percent}%`}</Text>
+                      </Box>
+                      <Box height={0.2}>
+                        <Box width="100%" height={0.2} {...card} backgroundColor="rate_limit_empty" />
+                        {m.percent > 0 && (
+                          <Box position="absolute" top={0} left={0} width={`${Math.min(100, m.percent)}%`} height={0.2} {...card} backgroundColor="rate_limit_fill" />
+                        )}
+                      </Box>
+                    </Box>
+                  ))}
+                  {/* A relay may leave no log, so the last report can be older than the last run. */}
+                  {u.brand === 'codex' && limits.meters.length > 0 && (
+                    <Text size="footnote" dimColor tabular>{whenOf('Limits last reported', limits.at, now)}</Text>
+                  )}
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
+        </Box>
+      </Box>
+    )
+  })
+
+  // ---- The row in the chat ----
+
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || e.props.isExpanded) return next(e)
+    const isShell = e.props.tool === 'Bash' || e.props.tool === 'PowerShell'
+    if (e.props.tool !== 'Agent' && !isShell) return next(e)
+    if (isShell && guestsOf(String((e.props.input as { command?: unknown })?.command)).length === 0) return next(e)
+    const list = await read($, agentsAtom)
+    const rows = list.filter(a => a.toolUseIds.includes(e.props.tool_use_id))
+    if (rows.length === 0) return next(e)
+    // Only a live row follows the clock, so an old chat does not redraw each second.
+    const now = rows.some(isLive) ? await read($, nowAtom) : 0
+    const { Box, Text, Button, Svg } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column" width="100%">
+        {rows.map(a => {
+          const quiet = isQuiet(list, a, now)
+          const tone = quiet ? 'warning' : a.status === 'failed' ? 'error' : undefined
+          const kind = quiet ? 'quiet' : a.status
+          return (
+            <Button key={`chat-${a.id}`} plain label={`${a.name}, ${timeOf(list, a, now)}`}
+              onPress={() => (a.rounds === undefined ? view($, a.id) : showInDeck($, a.id))}>
+              <Box flexDirection="row" gap={1} alignItems="center" width="100%">
+                <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />
+                <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>
+                <Box flexGrow={1} flexShrink={100} minWidth={0}>
+                  <Text size="footnote" dimColor wrap="truncate-end">
+                    {a.brand === 'claude' ? `${modelName(a.model)} · ${lineOf(list, a)}` : lineOf(list, a)}
+                  </Text>
+                </Box>
+                <Box flexShrink={0}>
+                  <Text size="footnote" tabular {...(tone ? { color: tone } : { dimColor: true })}>{timeOf(list, a, now)}</Text>
+                </Box>
+                <Svg source={ICON[kind]} alt={kind} width={16} height={16} />
+              </Box>
+            </Button>
+          )
+        })}
+      </Box>
+    )
+  })
+}
