@@ -4,7 +4,7 @@
 
 **Claude, Codex and Antigravity subagents. One deck.**
 
-Watch, stop and check your agents from every provider in one place, without leaving Claude Code.<br>
+Watch, stop and check your agents from all three in one place, without leaving Claude Code.<br>
 For the Claude desktop app and the terminal, on macOS and Windows.
 
 [Install](#install) · [Providers](#providers) · [What you get](#what-you-get) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
