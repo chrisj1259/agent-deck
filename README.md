@@ -2,11 +2,12 @@
 
 # Agent Deck
 
-**See what every Claude Code subagent is doing, while it does it.**
+**Claude, Codex and Antigravity subagents. One deck.**
 
-A Claude Code mod for the Claude desktop app and the terminal, on macOS and Windows.
+Watch, stop and check your agents from every provider in one place, without leaving Claude Code.<br>
+For the Claude desktop app and the terminal, on macOS and Windows.
 
-[Install](#install) · [What you get](#what-you-get) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
+[Install](#install) · [Providers](#providers) · [What you get](#what-you-get) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
 
 <img src="docs/hero.png" width="100%" alt="A chat with agent rows on the left and Agent Deck on the right, listing four running agents and the finished ones">
 
@@ -22,13 +23,30 @@ A Claude Code mod for the Claude desktop app and the terminal, on macOS and Wind
 
 Then start a new session. This needs Claude Code 2.1.275 or later. It was tested on 2.1.355 and 2.1.357.
 
+## Providers
+
+Claude can hand work to other companies' agents. Agent Deck puts them all in the same list, with the same controls.
+
+| Provider | Live step and time | Stop | Result | Usage | Needs |
+| --- | :-: | :-: | :-: | --- | --- |
+| **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
+| **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Council plugin](https://github.com/chaseai-yt/council) |
+| **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | [Council plugin](https://github.com/chaseai-yt/council) |
+
+With that plugin and the provider's own tool signed in, just ask Claude:
+
+```
+Have Codex review the API, and ask Gemini for a second opinion on the plan.
+```
+
+Each run gets its own row. The deck shows only runs Claude starts through that plugin, not ones you start yourself in another window. Other providers are not supported yet.
+
 ## What you get
 
 - **Live rows.** Each agent's real model, current step and time. An agent's own helpers sit under it.
 - **Stop** on every running agent.
 - **Results.** Open a finished agent for its answer, tokens, cost and transcript.
-- **Usage** for this session's agents, added up per brand.
-- **Codex and Gemini** runs next to Claude's, if you use them.
+- **Usage** for this session's agents, added up per provider.
 
 <table>
 <tr>
@@ -60,10 +78,8 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 **Tokens** read like "62k in · 251 out". "In" leaves out text reused from the cache, so the sum can be lower than the one the app shows.
 
-## Works with, all optional
+## Optional extras
 
-- **Codex and Gemini runs** started with the council skill of the claudex-loop plugin get their own rows, with Stop.
-- **Codex's 5-hour and weekly limits** show when a Codex agent ran.
 - **input-router** adds a Hand-offs tab with the files Haiku read for Claude. **model-router** adds a line to an agent it moved to another model. These mods are not part of this repo.
 
 <div align="center">
