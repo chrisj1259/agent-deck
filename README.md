@@ -1,6 +1,18 @@
+<div align="center">
+
 # Agent Deck
 
-A Claude Code mod that shows what every subagent of the current session is doing: its real model, current step, time, tokens and cost. It works in the Claude desktop app and in the terminal, on macOS and Windows.
+**See what every Claude Code subagent is doing, while it does it.**
+
+A Claude Code mod for the Claude desktop app and the terminal, on macOS and Windows.
+
+[Install](#install) · [What you get](#what-you-get) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
+
+<img src="docs/hero.png" width="100%" alt="A chat with agent rows on the left and Agent Deck on the right, listing four running agents and the finished ones">
+
+<sub>All pictures show sample data.</sub>
+
+</div>
 
 ## Install
 
@@ -9,6 +21,32 @@ A Claude Code mod that shows what every subagent of the current session is doing
 ```
 
 Then start a new session. This needs Claude Code 2.1.275 or later. It was tested on 2.1.355 and 2.1.357.
+
+## What you get
+
+- **Live rows.** Each agent's real model, current step and time. An agent's own helpers sit under it.
+- **Stop** on every running agent.
+- **Results.** Open a finished agent for its answer, tokens, cost and transcript.
+- **Usage** for this session's agents, added up per brand.
+- **Codex and Gemini** runs next to Claude's, if you use them.
+
+<table>
+<tr>
+<th align="center">Desktop app</th>
+<th align="center">Terminal</th>
+</tr>
+<tr>
+<td align="center" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/deck-dark.png">
+  <img src="docs/deck-light.png" width="360" alt="The deck in the desktop app: running agents, finished agents, and usage for Claude, Codex and Gemini">
+</picture>
+</td>
+<td align="center" valign="top">
+<img src="docs/terminal.png" width="400" alt="The same deck drawn as text in the terminal">
+</td>
+</tr>
+</table>
 
 ## Use
 
@@ -22,13 +60,22 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 **Tokens** read like "62k in · 251 out". "In" leaves out text reused from the cache, so the sum can be lower than the one the app shows.
 
-**Usage** adds up this session's agents per brand.
-
 ## Works with, all optional
 
 - **Codex and Gemini runs** started with the council skill of the claudex-loop plugin get their own rows, with Stop.
 - **Codex's 5-hour and weekly limits** show when a Codex agent ran.
 - **input-router** adds a Hand-offs tab with the files Haiku read for Claude. **model-router** adds a line to an agent it moved to another model. These mods are not part of this repo.
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/handoffs-dark.png">
+  <img src="docs/handoffs-light.png" width="360" alt="The Hand-offs tab: files Haiku read for Claude, with their size before and after">
+</picture>
+
+<sub>The Hand-offs tab, only with input-router.</sub>
+
+</div>
 
 ## What it touches
 
