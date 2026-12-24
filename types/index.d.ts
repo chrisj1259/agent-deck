@@ -5,7 +5,7 @@ export type Agent = {
   /** The chat calls that started or resumed it. */
   toolUseIds: string[]
   parentId?: string
-  brand: 'claude' | 'codex' | 'antigravity'
+  brand: 'claude' | 'codex' | 'antigravity' | 'local'
   name: string
   model: string
   asked?: string

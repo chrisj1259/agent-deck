@@ -41,6 +41,43 @@ test('each agent is one line with its sign, who runs it and its step', async ($,
   await pane.unmount()
 })
 
+const MODEL = 'qwen/qwen4-35b-a3b-instruct-2507-mlx-8bit'
+const local = (id: string, more: Partial<Agent> = {}) => agent(id, { brand: 'local', model: MODEL, rounds: 0, seen: 200_000, ...more })
+const LOCAL = [
+  local('reads', { step: 'Reading files' }),
+  local('queued', { status: 'waiting', step: 'Waiting for the local model', seen: 0 }),
+  local('good', { status: 'done', step: 'Two files use it', end: 8, tokens: 900, input: 12_000 }),
+  local('off', { status: 'failed', step: "LM Studio's server is off", end: 9, model: '' }),
+  local('ended', { status: 'stopped', step: 'Thinking', end: 9 }),
+]
+
+test('a local run goes by its model in every state', async ($, on) => {
+  seed(on, { agents: { shape: 'agents-2', value: LOCAL }, now: 200_000, open: ['good'] })
+  const pane = await open($, 'dock')
+  const line = async (id: string) => (await pane.find({ type: 'Button', key: `open-${id}` }))?.text
+  const has = async (key: string) => (await pane.find({ type: 'Button', key })) !== undefined
+  expect(await line('reads')).toBe(`● reads  ${MODEL} · Reading files`)
+  // Waiting its turn is not going quiet, however long it takes.
+  expect(await line('queued')).toBe(`○ queued  ${MODEL} · Waiting for the local model`)
+  expect(await line('good')).toBe(`✓ good  ${MODEL} · Two files use it`)
+  // The server never said which model it has.
+  expect(await line('off')).toBe("✗ off  Local · LM Studio's server is off")
+  expect(await line('ended')).toBe(`■ ended  ${MODEL} · Thinking`)
+  expect([await has('stop-reads'), await has('stop-queued'), await has('stop-good'), await has('view-good')].join()).toBe('true,true,false,false')
+  expect((await pane.find({ type: 'Text', text: `Claude asked it on your local model server. Model: ${MODEL}.` })) !== undefined).toBe(true)
+  await pane.unmount()
+})
+
+test('Usage gives local runs their tokens, with no cost or limits', async ($, on) => {
+  const limits = { at: new Date(0).toISOString(), meters: [{ name: 'Weekly limit', percent: 40, resetsAt: new Date(9).toISOString() }] }
+  const done = LOCAL.filter(a => a.id === 'good')
+  seed(on, { agents: { shape: 'agents-2', value: [...LIST, ...done] }, codexLimits: { shape: 'limits-1', value: limits }, now: 200_000 })
+  const pane = await open($, 'inline')
+  expect((await pane.find({ type: 'Text', text: /^Local/ }))?.text).toBe('Local  1 agent · 12k in · 900 out')
+  expect((await pane.find({ type: 'Text', text: /^Codex/ }))?.text).toBe('Codex  1 agent · 13k in · 7 out · Weekly limit 40%')
+  await pane.unmount()
+})
+
 test('above the prompt the finished ones start folded', async ($, on) => {
   seed(on, { agents: { shape: 'agents-2', value: LIST }, now: 200_000 })
   const pane = await open($, 'inline')

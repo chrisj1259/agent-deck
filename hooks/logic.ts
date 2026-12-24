@@ -77,7 +77,14 @@ export const price = (usd: number) => (usd < 0.01 ? 'under $0.01' : `about $${us
 /** A Claude agent that only passes a question on to Codex: its tokens are Claude's. */
 export const isRelay = (a: Spent) => a.brand === 'codex' && a.rounds === undefined
 
-export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini' } as const
+export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local' } as const
+
+/** Who ran it. Local models share one brand, so a local run goes by its model. */
+export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) : (a.brand === 'local' && a.model) || BRAND[a.brand])
+
+/** How Claude reached a run outside Claude Code. */
+export const askedLine = (a: Agent) =>
+  a.rounds === undefined ? '' : `Claude asked it ${a.brand === 'local' ? 'on your local model server' : 'with the Council plugin'}.${a.model ? ` Model: ${a.model}.` : ''}`
 
 /** What the session's agents came to, for each brand that has one. */
 export function usageOf(all: readonly Spent[]) {
@@ -86,7 +93,7 @@ export function usageOf(all: readonly Spent[]) {
     const usd = sum(a => a.cost ?? 0)
     return [flow(sum(a => a.tokens), sum(a => a.input ?? 0)), usd ? price(usd) : ''].filter(Boolean).join(' · ')
   }
-  return (['claude', 'codex', 'antigravity'] as const).flatMap(brand => {
+  return (['claude', 'codex', 'antigravity', 'local'] as const).flatMap(brand => {
     const rows = all.filter(a => a.brand === brand)
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
