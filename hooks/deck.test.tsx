@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
-import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
+import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
@@ -44,7 +44,7 @@ test('words', async () => {
   expect([duration(124_000), tokens(3439), tokens(9956), modelName('claude-haiku-5-5')].join()).toBe('2m 4s,3.4k,10k,Haiku')
 })
 
-test('Council commands name their guests and folder', async () => {
+test('ask.py commands name their guests and folder', async () => {
   const two = guestsOf('S=/x\npython3 "$S/ask.py" codex --brief "$S/My Plan.md" --run-dir "/tmp/my run" &\npython3 "$S/ask.py" gemini --brief b.md --run-dir $S/r &')
   expect(two.map(g => `${g.brand}|${g.brief}|${g.runDir}`).join()).toBe('codex|my-plan|/tmp/my run,antigravity|b|undefined')
   expect(guestsOf('echo "ask.py codex --run-dir /tmp/elsewhere"').length).toBe(0)
@@ -201,6 +201,24 @@ test('Stop tells Claude it was the person, before the stop', async ($, on) => {
   expect(seen[1]).toBe('stop')
 })
 
+test('/deck free unloads the local model, and says why when it cannot', async ($, on) => {
+  mock.clock(on, { now: 5000 })
+  const asked: string[] = []
+  let ran = { exitCode: 0, stdout: 'some-model is out of memory\n', stderr: '' }
+  on('process.run', (_, e) => { asked.push(e.argv.slice(1).join(' ').replace(/^.*scripts/, 'scripts')); return { value: ran } as never })
+  const run = async () => (await $.command.run({ command: 'deck', args: 'free' } as never)).text
+  expect(await run()).toBe('some-model is out of memory.')
+  expect(asked.join()).toBe('scripts/local.py --free')
+  ran = { exitCode: 5, stdout: '', stderr: 'local.py: some-model is at work for something else. Try again when it is done\n' }
+  expect(await run()).toBe('The local model was not unloaded: some-model is at work for something else. Try again when it is done.')
+})
+
+test('the local model can be unloaded only while no local run is going', () => {
+  const run = (status: Agent['status'], start: number) => agent('l', { brand: 'local', status, start })
+  expect([memoryOf([run('running', 1)], 0, 9), memoryOf([run('done', 1)], 0, 9), memoryOf([run('done', 1)], -1, 9), memoryOf([run('done', 1)], 9, 99), memoryOf([run('done', 1)], 9, 70_000)].join())
+    .toBe(',Unload model,Unloading,Out of memory,Unload model')
+})
+
 test('/deck mute is remembered and leaves the pane alone', async ($, on) => {
   const kept = new Map<string, unknown>()
   let opened = 0
@@ -248,7 +266,7 @@ test('a guest finds its run by the folder name, and tells why it failed', () => 
   expect(isRunOf('110324-codex-plan-5079', g)).toBe(false)
   expect(isRunOf('110324-gemini-plan2-5079', g)).toBe(false)
   expect(runError('agy ended with status ERROR: Individual quota reached. Please upgrade. | stderr: x')).toBe('Individual quota reached')
-  expect(runError(null)).toBe('Council reported an error')
+  expect(runError(null)).toBe('Ended with an error')
 })
 
 test('a local run is known by its launcher, and goes by its model', () => {
@@ -262,7 +280,7 @@ test('a local run is known by its launcher, and goes by its model', () => {
   expect(whoOf(a)).toBe('Local')
   expect(whoOf({ ...a, model: 'some-model' })).toBe('some-model')
   expect(askedLine({ ...a, model: 'some-model' })).toBe('Claude asked it on your local model server. Model: some-model.')
-  expect(askedLine({ ...a, brand: 'codex' })).toBe('Claude asked it with the Council plugin.')
+  expect(askedLine({ ...a, brand: 'codex' })).toBe('Claude asked it.')
   expect(usageOf([{ ...a, tokens: 200, input: 5000 }, agent('c', { brand: 'codex', rounds: 0, tokens: 7 })]).map(u => `${u.name}: ${u.facts}`).join('; '))
     .toBe('Codex: 1 agent · 7 out; Local: 1 agent · 5.0k in · 200 out')
 })
@@ -391,7 +409,7 @@ test('usage keeps counting agents trimmed off the list, and one that comes back 
   expect(await usageText($)).toBe('Claude | 105 agents · 9.4k in · 1.1k out')
 })
 
-test('a Council run brings its own tokens; a follow-up round does not', async ($, on) => {
+test('a run brings its own tokens; a follow-up round does not', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const clock = mock.clock(on, { now: 1_000_000 })
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -450,8 +468,7 @@ test('a local run is found in its own folder, shows its model and step, and brin
   expect((await text()).includes('some-model · Running a command')).toBe(true)
   rounds = [{ ok: true, model: 'some-model', usage: { input_tokens: 21000, cached_input_tokens: 15000, output_tokens: 198 } }]
   await clock.advance(3000)
-  expect(await usageText($)).toBe('Local | 1 agent · 6.0k in · 198 out')
-  expect(listed.some(p => p.includes('.council'))).toBe(false)
+  expect(await usageText($)).toBe('Local | 1 agent · 6.0k in · 198 out | Unload model')
 })
 
 test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {
@@ -566,14 +583,14 @@ test('an agent is found however it was started, once, and only in its own sessio
 })
 
 test('a run that has its own row gets no second one', () => {
-  const at = (rows: Partial<Agent>[], command = '/x/codex exec -o /h/.council/runs/1/r1.md', call: Partial<Call> = {}) =>
+  const at = (rows: Partial<Agent>[], command = '/x/codex exec -o /h/.agent-deck/runs/1/r1.md', call: Partial<Call> = {}) =>
     straysOf('5', [...BASE, proc('10', '5', '/bin/zsh -c x'), proc('12', '10', command)], [{ id: 'c', command: 'x', name: '', start: began, ...call }], rows.map(r => agent(r.id ?? 'row', { brand: 'codex', ...r })), new Map(), began + 2000).length
   expect(at([])).toBe(1)
-  expect(at([{ rounds: 0, runDir: '/h/.council/runs/1' }])).toBe(0)
+  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/1' }])).toBe(0)
   expect(at([{ rounds: 0 }])).toBe(0) // Its folder is not known yet.
-  expect(at([{ rounds: 0, runDir: '/h/.council/runs/2' }])).toBe(1)
+  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/2' }])).toBe(1)
   // A follow-up that names no seat, in the folder of a round that ended before it.
-  expect(at([{ rounds: 0, runDir: '/h/.council/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
+  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
   expect(at([{ id: 'relay' }], undefined, { agentId: 'relay' })).toBe(0)
   expect(at([{ id: 'helper', brand: 'claude' }], '/x/claude -p hi', { agentId: 'helper' })).toBe(1)
 })

@@ -162,6 +162,42 @@ def main():
         (home / "bin/lms").write_text("#!/bin/sh\necho '{\"peers\": []}'\n")
         check(0, "[local model: ready]")
 
+        # Freeing the memory: only an idle model on this computer, and it counts only once the server says it is gone.
+        def free(code, says, unload="true", kind="lm", **more):
+            row = {"identifier": "ready", "status": "idle", "queued": 0, "deviceIdentifier": None, **more}
+            loaded = {"models": [{"type": "llm", "key": "ready", "loaded_instances": [{"id": "ready", "config": {"context_length": 32768}}]}]}
+            pages = {"lm": {"/v1/models": {"data": [{"id": "ready"}]}, "/api/v1/models": loaded},
+                     "ollama": {"/v1/models": {"data": [{"id": "ready"}]}, "/api/tags": {"models": [{"name": "ready"}]}, "/api/show": {"capabilities": ["tools"]},
+                                "/api/ps": {"models": [{"name": "ready", "context_length": 32768}]}, "/api/generate": {"done": True}},
+                     "other": {"/v1/models": {"data": [{"id": "ready"}]}}}[kind]
+            (deck / "local.json").write_text(json.dumps({"url": fake(pages)}))
+            (home / "bin/lms").write_text(f"""#!/bin/sh
+case "$1" in link) echo '{{"peers": []}}';; ps) echo '{json.dumps([row])}';; unload) [ "$2" = ready ] && touch "{home}/gone";; esac
+""")
+            ran = subprocess.Popen([sys.executable, str(LOCAL), "--free"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if unload == "true":  # The server drops the model a moment after it is told to.
+                for _ in range(40):
+                    if kind == "lm" and (home / "gone").exists():
+                        loaded["models"][0]["loaded_instances"] = []
+                        break
+                    if kind == "ollama" and ran.poll() is None:
+                        time.sleep(1.5)
+                        pages["/api/ps"]["models"] = []
+                        break
+                    time.sleep(0.05)
+            out = "".join(ran.communicate(timeout=30))
+            assert ran.returncode == code and says in out, (ran.returncode, out)
+            told = (home / "gone").exists()
+            (home / "gone").unlink(missing_ok=True)
+            return told
+        assert free(0, "ready is out of memory")
+        assert not free(5, "at work", unload="", status="generating")
+        assert not free(4, "not loaded on this computer", unload="", deviceIdentifier="other-mac")
+        assert free(1, "still in memory", unload="")
+        free(0, "ready is out of memory", kind="ollama")
+        free(1, "being closed", unload="", kind="other")
+        (home / "bin/lms").write_text("#!/bin/sh\necho '{\"peers\": []}'\n")
+
         check(1, "error 302", url=fake({}, to=good["url"][:-len("/v1")]))
         check(4, "does not say which models are loaded", url=fake({"/v1/models": {"data": [{"id": "x", "owned_by": "organization_owner"}]}}))
         router = [{"id": i, "owned_by": "llamacpp", "context_length": n, "status": {"value": v}}

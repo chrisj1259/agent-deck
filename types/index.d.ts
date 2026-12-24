@@ -13,14 +13,14 @@ export type Agent = {
   status: Status
   step: string
   tokens: number
-  /** Council and local runs only: what it read, without reused text. */
+  /** Runs of ask.py and local.py only: what it read, without reused text. */
   input?: number
   cost?: number
   isStopping?: boolean
   start: number
   seen: number
   end?: number
-  /** Council and local runs only: its folder once known, the brief's file name, and the rounds it held at the start. */
+  /** Runs of ask.py and local.py only: its folder once known, the brief's file name, and the rounds it held at the start. */
   runDir?: string
   brief?: string
   rounds?: number
@@ -64,6 +64,7 @@ declare module 'claude-code' {
       gone: Shaped<Spent[]>
       codexLimits: Shaped<Limits>
       note: string
+      freed: number
       tab: 'agents' | 'handoffs'
     }
     'input-router': { cards: HandOff[] }
