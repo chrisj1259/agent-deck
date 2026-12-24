@@ -7,14 +7,18 @@ description: Hand a small, self-contained, read-only task to a model running on 
 
 A local model is slower and weaker than you. Give it one clear task with a short answer, and check what it says before you rely on it. Do not use it for edits, for work that needs the web, or for anything urgent.
 
-1. Write the task to a file with a short, telling name, such as `find-dead-code.md`, in a temporary folder. The model sees nothing of this chat, so name the files and say what the answer should hold.
+1. Write the task to a file with a short, telling name, such as `find-dead-code.md`, in a temporary folder. The model sees nothing of this chat, so name the files and say what the answer should hold. Ask one question, with few instructions, and have it quote the line it relies on.
 2. Run this with Bash, in the background (`run_in_background: true`), with a short `description` of the task. The deck shows that text as the run's name.
 
 ```
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/local.py" --brief "<file>" --cwd "<project folder>"
 ```
 
-It finds the server and a loaded model by itself. Write both paths out in full. Add `--model <id>` only when the user names a model. Start one run at a time and carry on with other work; the answer is the command's output.
+It finds the server and a loaded model by itself. If the path above still starts with a `$`, use `<the folder of this SKILL.md>/../../scripts/local.py`. Write both paths out in full. Add `--model <id>` only when the user names a model. Start one run at a time and carry on with other work; the answer is the command's output.
+
+## Free the memory
+
+A loaded model keeps its memory while idle. When the user wants it back, run `local.py --free` in place of `--brief` and `--cwd`, or tell them about `/deck free`. Do not do it unasked: other programs may use the same model.
 
 ## When it does not run
 

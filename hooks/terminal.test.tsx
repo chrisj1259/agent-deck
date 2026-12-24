@@ -75,6 +75,7 @@ test('Usage gives local runs their tokens, with no cost or limits', async ($, on
   const pane = await open($, 'inline')
   expect((await pane.find({ type: 'Text', text: /^Local/ }))?.text).toBe('Local  1 agent · 12k in · 900 out')
   expect((await pane.find({ type: 'Text', text: /^Codex/ }))?.text).toBe('Codex  1 agent · 13k in · 7 out · Weekly limit 40%')
+  expect((await pane.find({ type: 'Button', key: 'free' }))?.text).toBe('Unload model')
   await pane.unmount()
 })
 

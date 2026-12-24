@@ -88,7 +88,13 @@ export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) ||
 /** How Claude reached a run outside Claude Code. */
 export const askedLine = (a: Agent) =>
   a.pid ? `It was started by a plain command, so its steps, answer and tokens are not known here.${a.model ? ` Model: ${a.model}.` : ''}`
-  : a.rounds === undefined ? '' : `Claude asked it ${a.brand === 'local' ? 'on your local model server' : 'with the Council plugin'}.${a.model ? ` Model: ${a.model}.` : ''}`
+  : a.rounds === undefined ? '' : `Claude asked it${a.brand === 'local' ? ' on your local model server' : ''}.${a.model ? ` Model: ${a.model}.` : ''}`
+
+/** What the deck offers for the local model's memory: nothing while it works, and again a minute after it was freed, since anything may have loaded it since. */
+export const memoryOf = (list: readonly Agent[], freed: number, now: number) => {
+  if (list.some(a => a.brand === 'local' && isLive(a))) return ''
+  return freed < 0 ? 'Unloading' : freed && now - freed < 60_000 ? 'Out of memory' : 'Unload model'
+}
 
 /** What the session's agents came to, for each brand that has one. */
 export function usageOf(all: readonly Spent[]) {
@@ -101,7 +107,7 @@ export function usageOf(all: readonly Spent[]) {
     const rows = all.filter(a => a.brand === brand)
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
-    // Council and local.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
+    // ask.py and local.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
     const isPartial = rows.some(a => a.pid || (brand !== 'claude' && (isRelay(a) || !a.tokens)))
     return [{
       brand,
@@ -156,7 +162,7 @@ const STEPS: Record<string, string> = {
   Agent: 'Starting a helper',
   SubagentHandback: 'Writing its report',
 }
-/** What a Council guest is doing, from the end of its event log (Gemini's or Codex's format). */
+/** What a guest is doing, from the end of its event log (Gemini's or Codex's format). */
 export function guestStep(log: string): string | undefined {
   for (const line of log.trimEnd().split('\n').reverse()) {
     let e
@@ -242,8 +248,7 @@ export const isGuest = (command: string, runDir: string) => {
 const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'local' } as const
 
 /**
- * The guests a shell command starts through Council, or through this repo's scripts/local.py.
- * shortcut: a follow-up round that names no seat keeps its plain Bash row; read the seat from meta.json when that matters.
+ * The guests a shell command starts through this repo's scripts/ask.py or scripts/local.py.
  */
 export function guestsOf(typed: string) {
   // A command split over lines with \ (or ` in PowerShell) is one command.
@@ -253,11 +258,11 @@ export function guestsOf(typed: string) {
     const m = new RegExp(`--${flag}[= ]+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(args)
     return m?.[1] ?? m?.[2] ?? m?.[3]
   }
-  const council = command.includes('ask.py') ? [...command.matchAll(/\b(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
+  const asked = command.includes('ask.py') ? [...command.matchAll(/\b(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
   const local = [...command.matchAll(/\b(local)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
-  return [...council, ...local].map(([, seat, args]) => {
+  return [...asked, ...local].map(([, seat, args]) => {
     const dir = value(args!, 'run-dir')
-    const file = (value(args!, 'label') ?? value(args!, 'brief') ?? '').split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '')
+    const file = (value(args!, 'brief') ?? '').split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '')
     return {
       brand: seat === 'gemini' ? 'antigravity' as const : seat as 'codex' | 'local',
       // A run folder is named after the brief, cut the same way.
@@ -294,7 +299,7 @@ export function movedLine(m: Move): string {
   return `Model Router moved it from ${modelName(m.from)} to ${modelName(m.to)}${saved}.`
 }
 
-/** A moment as Council names its folders: runs/YYYYMMDD/HHMMSS-seat-brief-xxxx, in local time. */
+/** A moment as the launchers name their folders: runs/YYYYMMDD/HHMMSS-seat-brief-xxxx, in local time. */
 export function stamp(ms: number) {
   const d = new Date(ms)
   const join = (...parts: number[]) => parts.map(n => String(n).padStart(2, '0')).join('')
@@ -307,4 +312,4 @@ export const isRunOf = (folder: string, a: Agent) =>
 
 /** The first sentence of a guest's error, without the tool's own prefix. */
 export const runError = (error?: string | null) =>
-  (error ?? '').replace(/^.*?status ERROR: /, '').split(/\. | \| |\n/)[0]?.trim().slice(0, 120) || 'Council reported an error'
+  (error ?? '').replace(/^.*?status ERROR: /, '').split(/\. | \| |\n/)[0]?.trim().slice(0, 120) || 'Ended with an error'

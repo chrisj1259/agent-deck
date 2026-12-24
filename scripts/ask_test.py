@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Self-check for ask.py, with fake programs. Run: python3 scripts/ask_test.py"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ASK = Path(__file__).with_name("ask.py")
+# One fake for all three: it writes down how it was called, then answers in that program's own format.
+FAKE = f"""#!{sys.executable}
+import json, os, sys, time
+args, me, brief = sys.argv[1:], os.path.basename(sys.argv[0]), sys.stdin.read()
+if me == "agy": brief = open(args[-1].split("brief at ")[1].split(" with read_file")[0]).read()
+said = json.dumps({{"args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENT_DECK_GUEST"), "brief": brief}})
+if "SLOW" in brief: time.sleep(60)
+bad = "FAIL" in brief
+if me == "codex":
+    print(json.dumps({{"type": "thread.started", "thread_id": "s1"}}))
+    if bad: print(json.dumps({{"type": "turn.failed", "error": {{"message": "quota reached"}}}})); sys.exit(1)
+    open(args[args.index("-o") + 1], "w").write(said)
+    print(json.dumps({{"type": "turn.completed", "usage": {{"output_tokens": 20}}}}))
+elif me == "agy":
+    print(json.dumps({{"event": "init", "init": {{"model": "gem"}}}}))
+    print(json.dumps({{"event": "step_update", "step_update": {{"tool_name": "write_file", "state": "ERROR"}}}}))
+    print(json.dumps({{"event": "result", "result": {{"conversation_id": "s1", "status": "ERROR" if bad else "SUCCESS",
+        "error": "quota reached" if bad else "", "response": "" if bad else said, "usage": {{"output_tokens": 20}}}}}}))
+else:
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": bad, "session_id": "s1", "result": "quota reached" if bad else said,
+        "usage": {{"output_tokens": 20}}, "modelUsage": {{"claude-x": {{}}}}}}))
+"""
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        project, runs = home / "project", home / ".agent-deck/runs"
+        for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli"):
+            (home / d).mkdir(parents=True)
+        (home / ".codex/config.toml").write_text('model = "gpt-x"\nmodel_reasoning_effort = "low"\n[mcp_servers.mail]\nmodel = "no"\n')
+        (home / "own/.codex/config.toml").write_text("")
+        (home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"trustedWorkspaces": [str(home / "Trusted")]}))
+        for name in ("codex", "agy", "claude"):
+            (home / "bin" / name).write_text(FAKE)
+            (home / "bin" / name).chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "AGENT_DECK_GUEST")}
+        env.update(HOME=str(home), PATH=f"{home}/bin:/usr/bin:/bin")
+
+        def start(seat, *more, text="hi", **extra):
+            (home / "My Plan.md").write_text(text)
+            return subprocess.Popen([sys.executable, str(ASK), seat, "--brief", str(home / "My Plan.md"), *map(str, more)], cwd=project,
+                                    env={**env, **extra}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def check(code, says, *args, **more):
+            """What the program was told, and its conversation's folder."""
+            proc = start(*args, **more)
+            out, err = proc.communicate(timeout=30)
+            assert proc.returncode == code and says in out + err, (args, proc.returncode, out, err)
+            assert not list(runs.glob("*/*/round.lock")) and not list(runs.glob("*/*/host.pid"))
+            told = json.loads(out.split("\n\n[")[0]) if code == 0 else {}
+            if told.get("args") and "--settings" in told["args"]:
+                told.update(json.loads(Path(told["args"][told["args"].index("--settings") + 1]).read_text())["permissions"])
+            return told, Path(out.split("run-dir: ")[1].split("]")[0]) if "run-dir: " in out else None
+
+        def last(folder):
+            return json.loads((folder / "meta.json").read_text())
+
+        # Reading: no program may write, and each keeps its conversation.
+        for seat in ("codex", "gemini", "claude"):
+            told, run = check(0, f"[{seat} | model: ", seat)
+            assert f"-{seat}-my-plan-" in run.name and told["guest"] == "1" and told["cwd"] == str(project) and told["brief"] == "hi", told
+            assert str(run) in " ".join(told["args"])  # The deck knows the process by it.
+            assert last(run)["rounds"][0]["ok"] and last(run)["rounds"][0]["usage"]["output_tokens"] == 20
+            told, again = check(0, "", seat, "--run-dir", run, text="more")
+            assert again == run and "s1" in told["args"] and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
+            if seat == "codex":
+                assert 'sandbox_mode="read-only"' in told["args"] and {"--ignore-user-config", "--ignore-rules"} <= set(told["args"])
+                assert told["args"][told["args"].index("-m") + 1] == "gpt-x" and told["args"][told["args"].index("--effort") + 1] == "low"
+            elif seat == "gemini":
+                assert {"write_file(*)", "command(*)", "mcp(*)"} <= set(told["deny"]) and "1 of its tool calls" in last(run)["rounds"][1]["note"]
+            else:
+                assert "Write" not in " ".join(told["args"]) and not any(r.startswith(("Edit", "Write", "Bash")) for r in told["allow"])
+            check(1, "quota reached", seat, text="FAIL")
+            check(2, "that conversation is with", "claude" if seat == "codex" else "codex", "--run-dir", run)
+
+        # Writing: only in a folder apart from the project.
+        for seat in ("codex", "gemini", "claude"):
+            told, run = check(0, "| files: ", seat, "--write", "auto")
+            out = Path(told["cwd"])
+            assert out.parent == home / ".agent-deck/out" and last(run)["wrote"] == [str(out)]
+            if seat == "codex":
+                assert 'sandbox_mode="workspace-write"' in told["args"] and "sandbox_workspace_write.network_access=false" in told["args"]
+            elif seat == "gemini":
+                assert f"write_file({out})" in told["allow"] and {f"write_file({project})", f"write_file({run})", "command(*)"} <= set(told["deny"])
+            else:
+                assert f"Edit(/{out}/**)" in told["allow"] and "Bash" not in " ".join(told["args"])
+            assert check(0, "", seat, "--run-dir", run, "--write", "auto")[0]["cwd"] == str(out)  # The same folder again.
+            told, _ = check(0, "", seat, "--run-dir", run)
+            assert told["cwd"] == str(project)  # And back to reading.
+            for bad in (project, project / "sub/new", home):
+                check(2, "is not apart from", seat, "--write", bad)
+            check(2, "is not apart from", seat, "--cwd", project / "sub", "--write", project / "new")
+            check(2, "is not apart from", seat, "--read", home / "apart", "--write", home / "apart/new")
+            check(2, "is not apart from", seat, "--write", home / "PROJECT/new")  # The same folder to a Mac.
+        assert not (project / "sub/new").exists()
+        # A worktree or another repository is fine for the two that can be held to it.
+        check(0, "| files: ", "codex", "--write", home / "other", "--network")
+        for bad in ("other/new", "trusted/new", "TRUSTED/new"):
+            check(2, "Gemini cannot be held", "gemini", "--write", home / bad)
+
+        check(2, "has its own Codex settings", "codex", "--cwd", home / "own")
+        check(2, "--network is only", "codex", "--network")
+        check(2, "holds no conversation", "codex", "--run-dir", home / "apart")
+        check(2, "text in it", "codex", text=" ")
+        check(1, "You are a helper yourself", "codex", AGENT_DECK_GUEST="1")
+        check(1, "longer than 1 seconds", "codex", "--timeout", 1, text="SLOW")
+        (home / "bin/agy").unlink()
+        check(6, "agy is not installed", "gemini")
+
+        def wait_for_codex():
+            for _ in range(100):
+                pid = next((p.read_text() for p in runs.glob("*/*/round.lock")), "")
+                if pid:
+                    return int(pid)
+                time.sleep(0.05)
+            raise AssertionError("codex never started")
+
+        # The deck's Stop ends the helper's group; Claude ending the launcher ends the helper too.
+        slow = start("codex", text="SLOW")
+        pid = wait_for_codex()
+        assert os.getpgid(pid) == pid
+        os.killpg(pid, signal.SIGTERM)
+        assert "It was stopped" in slow.communicate(timeout=20)[1] and slow.returncode == 1
+        slow = start("codex", text="SLOW")
+        pid = wait_for_codex()
+        slow.terminate()
+        slow.communicate(timeout=20)
+        try:
+            os.kill(pid, 0)
+            raise AssertionError("codex outlived its launcher")
+        except ProcessLookupError:
+            pass
+    print("ask.py: all checks passed")
+
+
+if __name__ == "__main__":
+    main()

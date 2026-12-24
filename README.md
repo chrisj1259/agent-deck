@@ -30,17 +30,36 @@ Claude can hand work to other companies' agents. Agent Deck puts them all in the
 | Provider | Live step and time | Stop | Result | Usage | Needs |
 | --- | :-: | :-: | :-: | --- | --- |
 | **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
-| **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Council plugin](https://github.com/chaseai-yt/council) |
-| **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | [Council plugin](https://github.com/chaseai-yt/council) |
+| **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Codex](https://developers.openai.com/codex/cli/) signed in, Python 3 |
+| **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | Antigravity's `agy` signed in, Python 3 |
 | **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, Codex, Python 3. [Setup](#local-models) |
 
-For Codex and Gemini, with that plugin and the provider's own tool signed in, just ask Claude:
+For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
 
 ```
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
 Each run gets its own row. An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
+
+### How agents work together
+
+The deck comes with a skill, `delegate`, that tells the main agent when another agent is worth it, which one fits, how to brief it, and to check the answer before relying on it. It starts them with `scripts/ask.py`:
+
+- **By default a helper cannot change files.** It has none of your connectors, MCP servers, hooks or saved command rules. Antigravity has no switch for the hooks of its plugins.
+- **It can build in a folder of its own**, outside the project. Codex can also write to the system's temporary folders. The main agent checks the result before anything goes in.
+- **A follow-up** continues the same conversation.
+- A helper cannot start helpers, and a failed run is never moved to another company's model unless you agree.
+
+Write your own rules, such as whom to ask first or what a provider may never see, in `~/.agent-deck/rules.md`. Every main agent reads them before it asks anyone.
+
+**From another main agent.** Codex, Antigravity, or a local model that runs in one of them can use the same skills, though the deck itself only shows in Claude Code. Both programs look in `~/.agents/skills`, so link them there once, from a copy of this repo:
+
+```
+ln -s "$PWD/skills/delegate" "$PWD/skills/local" ~/.agents/skills/
+```
+
+A main agent that works in a sandbox has to ask you to run the launcher outside it.
 
 ### Local models
 
@@ -103,6 +122,7 @@ Another server must offer the OpenAI Responses API. The launcher never searches 
 The deck opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns).
 
 - `/deck` shows or hides it.
+- `/deck free` takes the local model out of memory. After a local run, **Unload model** in the Usage list does the same. In LM Studio it refuses while the model is at work, also for another program; Ollama finishes the current answer first.
 - `/deck mute` turns its alerts off or on, and is remembered.
 - `/deck-check` prints what it recorded, for testing.
 
@@ -129,30 +149,37 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 The deck makes no network calls of its own and sends nothing anywhere. On your computer it:
 
-- reads the run folders of the council skill and of the local launcher, for those runs only;
+- reads the run folders of its two launchers, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
 - lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
+
+The launcher for Codex, Gemini and Claude, `scripts/ask.py`, runs only when an agent asks another one. It:
+
+- starts that provider's own tool under your sign-in, so the task and what the helper reads go to that provider;
+- limits it with that tool's own switches. Codex can read any file you can, also outside the project; Gemini and Claude only the folders they are given;
+- keeps each conversation in `~/.agent-deck/runs`, and what helpers build in `~/.agent-deck/out`, until you delete them.
 
 The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
 
 - looks for a model server on this computer, or calls the one in your settings, and starts Codex with that server as its only model;
 - lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
 - keeps each run's task, steps and answer in `~/.agent-deck/runs` until you delete them;
+- unloads the model only when you press Unload model, type `/deck free` or ask for it. The server stays on, and nothing loads the model again by itself unless the server is set to. llama.cpp has to be closed by hand;
 - gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
 
 ## Limits
 
 - Linux is not supported.
 - An agent that a plain command starts can be missed if it lasts only a few seconds. One reached over SSH, over a web API or through another app's terminal is not seen. On Windows the search rests after an hour without a command.
-- A finished Gemini run has not been tested live.
+- `scripts/ask.py` was tested live on macOS with Codex 0.180.0 and Claude. With Gemini only a refused run was tested live, because the quota was used up. On Windows it is untested. As main agents, Antigravity and local models are untested.
 - Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
 
-`claude plugin validate .`, `claude plugin test .` and `python3 scripts/local_test.py`
+`claude plugin validate .`, `claude plugin test .`, `python3 scripts/ask_test.py` and `python3 scripts/local_test.py`
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The logo files come from [T3 Code](https://github.com/pingdotgg/t3code), see [LICENSE-T3-CODE](LICENSE-T3-CODE). The Claude, OpenAI and Antigravity marks belong to their owners and only label which model ran. This project is not affiliated with Anthropic, OpenAI or Google.
+MIT, see [LICENSE](LICENSE). The logo files come from [T3 Code](https://github.com/pingdotgg/t3code), see [LICENSE-T3-CODE](LICENSE-T3-CODE). How `scripts/ask.py` holds each tool back is adapted from [Council](https://github.com/chaseai-yt/council), see [LICENSE-COUNCIL](LICENSE-COUNCIL). The Claude, OpenAI and Antigravity marks belong to their owners and only label which model ran. This project is not affiliated with Anthropic, OpenAI or Google.

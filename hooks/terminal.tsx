@@ -12,6 +12,8 @@ type Deck = {
   usage: ReturnType<typeof usageOf>
   limits: Limits
   note: string
+  /** Whether the local model can be unloaded, or was. */
+  memory: string
   handOffs: HandOff[]
   isHandOffs: boolean
   moves: Map<string, Move>
@@ -21,6 +23,7 @@ type Deck = {
   /** An agent's transcript is in the main view now. */
   isViewing: boolean
   toggle: (id: string) => unknown
+  free: () => unknown
   stop: (id: string) => unknown
   view: (id?: string) => unknown
   pick: (tab: 'agents' | 'handoffs') => unknown
@@ -171,6 +174,8 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
                 {u.name}
                 <Text dimColor>{`  ${[u.facts, ...(d.isInline && u.brand === 'codex' ? d.limits.meters.map(m => `${m.name} ${m.percent}%`) : [])].join(' · ')}`}</Text>
               </Text>
+              {u.brand === 'local' && d.memory === 'Unload model' && <Button key="free" plain label="Unload the local model from memory" onPress={() => d.free()}>Unload model</Button>}
+              {u.brand === 'local' && d.memory && d.memory !== 'Unload model' && <Text dimColor>{`  ${d.memory}`}</Text>}
               {!d.isInline && u.relay && <Text dimColor>{`  Claude relay: ${u.relay}`}</Text>}
               {!d.isInline && u.brand === 'codex' && d.limits.meters.map(m => (
                 <Box key={m.name} flexDirection="column" paddingLeft={2}>

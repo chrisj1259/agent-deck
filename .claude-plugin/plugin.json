@@ -1,6 +1,6 @@
 {
   "name": "agent-deck",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Shows this session's subagents, with model, step and time, in a side pane and on their chat rows",
   "types": "./types/index.d.ts"
 }

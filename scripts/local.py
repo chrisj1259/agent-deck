@@ -2,6 +2,7 @@
 """Hands one read-only task to a model on this computer: Codex is the agent program, a local server runs the model.
 
   python3 local.py --brief FILE [--cwd DIR] [--model ID] [--timeout SECONDS]
+  python3 local.py --free [--model ID]      takes the model out of memory, if nothing is using it
 
 It finds LM Studio, Ollama or llama.cpp by itself. For the rest there is ~/.agent-deck/local.json, all optional:
   url           the server to use, such as http://127.0.0.1:1234/v1, instead of the ones it finds
@@ -14,12 +15,11 @@ Exit codes: 0 answered, 1 failed, 2 wrong use or settings, 3 server off, 4 model
 Each run keeps its brief, events and answer in ~/.agent-deck/runs, in the shape Agent Deck reads.
 """
 import argparse
+import contextlib
 import http.client
 import ipaddress
 import json
 import os
-import re
-import secrets
 import shutil
 import signal
 import socket
@@ -36,19 +36,14 @@ if os.name == "nt":
     sys.exit("Local models need macOS for now.")
 import fcntl
 
-HOME = Path.home() / ".agent-deck"
+from ask import HOME, Failed, catch_stops, events, new_name, refuse_guest, watch, write_meta
+
 KEY_ENV = "AGENT_DECK_LOCAL_KEY"
 # Codex's own instructions and a few read files already take about 12,000 tokens.
 MIN_CONTEXT = 16000
 # Each program's command, and its app on a Mac.
 APPS = {"LM Studio": ("lms", "LM Studio.app"), "Ollama": ("ollama", "Ollama.app"), "llama.cpp": ("llama-server",)}
 OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "unbounded_connection_retries")
-
-
-class Failed(Exception):
-    def __init__(self, text, code=1):
-        super().__init__(text)
-        self.code = code
 
 
 def is_here(host):
@@ -129,9 +124,13 @@ def ask(url, key, body=None):
         raise Failed("The model server gave an answer that makes no sense") from None
 
 
+def lms_path():
+    return shutil.which("lms") or shutil.which("lms", path=str(Path.home() / ".lmstudio/bin"))
+
+
 def is_linked():
     """Whether LM Link is set up: LM Studio then answers here, but another computer may run the model."""
-    lms = shutil.which("lms") or shutil.which("lms", path=str(Path.home() / ".lmstudio/bin"))
+    lms = lms_path()
     if not lms:
         return False
     try:
@@ -221,25 +220,49 @@ def pick(url, key, wanted, allow_remote):
     raise Failed(f"No local model server with a model is on. Installed: {', '.join(here)}", 3)
 
 
-def write_meta(run_dir, meta):
-    # In one step, so the deck never reads half a file.
-    part = run_dir / "meta.json.part"
-    part.write_text(json.dumps(meta, indent=1), encoding="utf-8")
-    part.replace(run_dir / "meta.json")
+@contextlib.contextmanager
+def only_run():
+    # The system frees this lock when the process ends, however it ends.
+    # shortcut: Codex outlives a launcher that is force-killed, without a time limit; have it watched if that turns up.
+    with open(HOME / "local.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failed("Another local run is still going. Only one runs at a time", 5) from None
+        yield
 
 
-def end(proc):
-    """Ends Codex and the commands it started."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def free(wanted):
+    """Takes the model a run would use out of memory. The server stays on. LM Studio's is left alone while at work."""
+    url, key, default, allow_remote = settings()
+    url, key, model, _ = pick(url, key, wanted or default, allow_remote)
+    if not is_here(urlsplit(url).hostname):
+        raise Failed("That model runs on another computer, so it takes no memory here", 2)
+    kind = models(url, key)[0]
+    if kind == "Ollama":  # It does not tell whether a model is at work, but finishes that answer first.
+        ask(f"{url[:-len('/v1')]}/api/generate", key, {"model": model, "keep_alive": 0})
+    elif kind == "LM Studio":
+        lms = lms_path()
+        if not lms:
+            raise Failed("LM Studio's command lms is missing. Unload the model in LM Studio itself", 6)
         try:
-            os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):  # macOS says the latter for one that just ended.
-            break
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-    proc.wait()
+            listed = subprocess.run([lms, "ps", "--json"], capture_output=True, text=True, timeout=15, check=True).stdout
+            found = [m for m in json.loads(listed) if m["identifier"] == model]
+            # A name that two computers share, or that reads as an option, could unload something else.
+            if len(found) != 1 or found[0]["deviceIdentifier"] or model.startswith("-"):
+                raise Failed(f"{model} cannot be told apart, or is not loaded on this computer", 4)
+            if found[0]["status"] != "idle" or found[0]["queued"]:
+                raise Failed(f"{model} is at work for something else. Try again when it is done", 5)
+            subprocess.run([lms, "unload", model], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            raise Failed("LM Studio did not say what is loaded, or did not answer") from None
+    else:
+        raise Failed(f"{kind or 'This server'} can only free the memory by being closed. Close it where it was started")
+    for _ in range(20):  # Only the server itself knows that it is gone.
+        if model not in [m[0] for m in models(url, key)[1]]:
+            return model
+        time.sleep(0.5)
+    raise Failed(f"{model} is still in memory. It may be finishing an answer")
 
 
 def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
@@ -264,28 +287,10 @@ def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
         shutil.rmtree(home, ignore_errors=True)
 
 
-def watch(cmd, cwd, env, run_dir, timeout):
-    with open(run_dir / "r1-brief.md", "rb") as brief, open(run_dir / "r1-events.jsonl", "wb") as out, \
-            open(run_dir / "r1-stderr.log", "wb") as err:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdin=brief, stdout=out, stderr=err, env=env, start_new_session=True)
-        try:
-            (run_dir / "round.lock").write_text(str(proc.pid), encoding="utf-8")
-            code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise Failed(f"It took longer than {timeout} seconds and was ended") from None
-        finally:
-            end(proc)
-    return code
-
-
 def result(run_dir, code):
     """The answer and token counts, or why there is none."""
     usage, problem = None, ""
-    for line in (run_dir / "r1-events.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
+    for event in events(run_dir):
         if event.get("type") == "turn.completed":
             usage = event.get("usage") or {}
         elif event.get("type") == "turn.failed":
@@ -305,28 +310,29 @@ def result(run_dir, code):
 
 def main():
     ap = argparse.ArgumentParser(description="Hand one read-only task to a local model.")
-    ap.add_argument("--brief", required=True, type=Path, help="a file with the task")
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument("--brief", type=Path, help="a file with the task")
+    what.add_argument("--free", action="store_true", help="take the model out of memory instead")
     ap.add_argument("--cwd", default=Path.cwd(), type=Path, help="the folder it works in")
     ap.add_argument("--model", help="a model id as the server lists it")
     ap.add_argument("--timeout", default=1800, type=int, help="seconds before the run is ended")
     a = ap.parse_args()
+    refuse_guest()
+    if a.free:
+        try:
+            HOME.mkdir(exist_ok=True)
+            with only_run():
+                print(f"{free(a.model)} is out of memory")
+            return 0
+        except Failed as err:
+            print(f"local.py: {err}", file=sys.stderr)
+            return err.code
     if not a.brief.is_file() or not a.cwd.is_dir():
         ap.error("--brief must be a file and --cwd a folder")
 
-    stops = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-
-    def on_signal(*_):
-        # A second signal must not break the tidying up.
-        for sig in stops:
-            signal.signal(sig, signal.SIG_IGN)
-        raise Failed("It was stopped")
-    for sig in stops:
-        signal.signal(sig, on_signal)
-
+    catch_stops()
     os.umask(0o077)
-    # The deck finds the run by this name: `guestsOf` and `isRunOf` in hooks/logic.ts cut it the same way.
-    slug = re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", re.sub(r"\.[^.]*$", "", a.brief.name).lower()))[:40]
-    run_dir = HOME / "runs" / time.strftime("%Y%m%d") / f"{time.strftime('%H%M%S')}-local-{slug}-{secrets.token_hex(2)}"
+    run_dir = HOME.joinpath("runs", *new_name("local", a.brief))
     run_dir.mkdir(parents=True)
     (run_dir / "host.pid").write_text(str(os.getpid()), encoding="utf-8")
     meta = {"seat": "local", "cwd": str(a.cwd.resolve()), "model": a.model, "rounds": []}
@@ -335,13 +341,7 @@ def main():
     began, exit_code = time.time(), 0
     try:
         shutil.copyfile(a.brief, run_dir / "r1-brief.md")
-        # The system frees this lock when the process ends, however it ends.
-        # shortcut: Codex outlives a launcher that is force-killed, without a time limit; have it watched if that turns up.
-        with open(HOME / "local.lock", "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Failed("Another local run is still going. Only one runs at a time", 5) from None
+        with only_run():
             codex = shutil.which("codex")
             if not codex:
                 raise Failed("Codex is not installed. It runs the local model, and needs no sign-in for that", 6)

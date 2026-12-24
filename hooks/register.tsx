@@ -5,7 +5,7 @@ import type { Agent, HandOff, Limits, Spent } from '../types'
 import { GLYPH, ICON, LOGO } from './icons'
 import {
   askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
-  stepOf, timeOf, trim, usageOf, whenOf, whoOf,
+  memoryOf, stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
 import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
 import { drawTerminal } from './terminal'
@@ -23,6 +23,8 @@ const goneAtom = atom({ plugin: 'agent-deck', key: 'gone' } as const, [] as Spen
 const NO_LIMITS: Limits = { at: '', meters: [] }
 const limitsAtom = atom({ plugin: 'agent-deck', key: 'codexLimits' } as const, NO_LIMITS, { shape: 'limits-1' })
 const tabAtom = atom({ plugin: 'agent-deck', key: 'tab' } as const, 'agents' as 'agents' | 'handoffs')
+// When the local model was last taken out of memory; -1 while that is going on.
+const freedAtom = atom({ plugin: 'agent-deck', key: 'freed' } as const, 0)
 const noteAtom = atom({ plugin: 'agent-deck', key: 'note' } as const, '')
 
 type $ = EngineInterface
@@ -34,6 +36,7 @@ let calls: Call[] = []
 const seen = new Map<string, number>()
 // Rows whose Stop is under way: a second press would only report that the first one worked.
 const stopping = new Set<string>()
+let isFreeing = false
 // For /deck-check: what came of the pane opening by itself, of the last Stop and of the last alert.
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
@@ -97,7 +100,7 @@ async function add($: $, agent: Agent) {
 const firstLine = (text: string) =>
   (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
 
-// ---- Codex, Gemini and local runs, read from the run folder that Council or scripts/local.py writes ----
+// ---- Codex, Gemini and local runs, read from the run folder that scripts/ask.py or scripts/local.py writes ----
 
 type Meta = { model?: string | null; rounds: { ok?: boolean; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
 const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
@@ -112,7 +115,7 @@ const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
 async function findRun($: $, a: Agent, taken: Set<string>) {
   const home = homeOf($.plugin.root)
   if (!home) return undefined
-  const root = `${home}/${a.brand === 'local' ? '.agent-deck' : '.council'}/runs/${stamp(a.start).day}`
+  const root = `${home}/.agent-deck/runs/${stamp(a.start).day}`
   return (await $.fs.list(root).catch(() => []))
     .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
     .map(r => `${root}/${r.name}`)
@@ -157,7 +160,7 @@ async function lastStep($: $, dir: string, round: number) {
   return size ? guestStep(await $.fs.read(path, { offset: Math.max(0, size - 8000) }).catch(() => '')) : undefined
 }
 
-/** Ends only the guest, as Council's own stop does; its launcher then records it and Claude hears of it. */
+/** Ends only the guest; its launcher then records it and Claude hears of it. */
 async function stopGuest($: $, a: Agent): Promise<string> {
   if (!a.runDir) return 'it is still starting. Try again in a moment.'
   const pid = (await $.fs.read(`${a.runDir}/round.lock`).catch(() => '')).trim()
@@ -364,6 +367,22 @@ async function toggle($: $, id: string) {
   await update($, openAtom, ids => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]))
 }
 
+/** Takes the local model out of memory. The launcher refuses while anything still uses it. */
+async function freeLocal($: $): Promise<string> {
+  if (isFreeing) return 'It is already being unloaded.'
+  isFreeing = true
+  await update($, noteAtom, () => '')
+  await update($, freedAtom, () => -1)
+  const ran = await $.process.run(['python3', `${$.plugin.root}/scripts/local.py`, '--free']).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
+  isFreeing = false
+  const now = await $.clock.now()
+  await update($, freedAtom, () => (ran.exitCode === 0 ? now : 0))
+  if (ran.exitCode === 0) return `${ran.stdout.trim()}.`
+  const why = `The local model was not unloaded: ${ran.stderr.trim().replace(/^local\.py: /, '') || 'no reason given'}.`
+  await update($, noteAtom, () => why)
+  return why
+}
+
 /** Shows a hand-off's text. A full result can be any file, a script too, so it is only pointed at, never opened. */
 async function openFile($: $, path: string, how: '-t' | '-R') {
   const ran = await $.process.run(['/usr/bin/open', how, path]).catch(err => ({ exitCode: 1, stderr: String(err) }))
@@ -403,7 +422,7 @@ const TEXT_GLYPH = { down: '▾', right: '▸', arrow: '→' }
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'deck', description: 'Show or hide the Agent Deck. mute: turn its alerts off or on', argumentHint: '[mute]' })
+    await $.command.register({ name: 'deck', description: 'Show or hide the Agent Deck. mute: turn its alerts off or on. free: take the local model out of memory', argumentHint: '[mute|free]' })
     await $.command.register({ name: 'deck-check', description: 'Print what the Agent Deck recorded, for testing' })
     let count = 0
     $.clock.every(1000, () => tick($, count++).catch(() => undefined))
@@ -507,6 +526,8 @@ export const register: Register = on => {
       await $.store.set('isMuted', isMuted)
       return { text: isMuted ? 'Agent Deck alerts are off. Type /deck mute to turn them on.' : 'Agent Deck alerts are on.', isTextDisplayOnly: true }
     }
+    if (e.args.trim().toLowerCase() === 'free')
+      return { text: isWindows($) ? 'Local models need macOS for now.' : await freeLocal($), isTextDisplayOnly: true }
     const isOpen = (await $.ui.panes()).some(p => p.id === NAME && p.isPlaced)
     await update($, closedAtom, () => isOpen)
     if (isOpen) await $.ui.close({ id: NAME })
@@ -526,7 +547,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`Agent Deck 0.9.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`Agent Deck 0.10.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -559,6 +580,7 @@ export const register: Register = on => {
     const usage = usageOf(await spentRows($))
     const limits = await read($, limitsAtom)
     const note = await read($, noteAtom)
+    const memory = memoryOf(list, await read($, freedAtom), now)
     const { running, finished } = grouped(list)
     const sid = await $.session.id().catch(() => '')
     const cards = await $.state.get({ plugin: 'input-router', key: 'cards' } as const).catch(() => undefined)
@@ -569,9 +591,9 @@ export const register: Register = on => {
 
     if (e.surface === 'terminal') {
       return drawTerminal($.ui.resolve(e), {
-        list, now, open, usage, limits, note, handOffs, isHandOffs, moves,
+        list, now, open, usage, limits, note, memory, handOffs, isHandOffs, moves,
         isInline: e.props.placement === 'inline', canOpenFiles: !isWindows($), isViewing: !!e.props.view.agentId,
-        toggle: id => toggle($, id), 
+        toggle: id => toggle($, id), free: () => freeLocal($),
         // Without the keyboard the press is a click, and a click means what it hits.
         stop: id => (e.props.isFocused ? stopChosen($, id) : stop($, id)), view: id => view($, id),
         pick: tab => update($, tabAtom, () => tab), openFile: (path, how) => openFile($, path, how),
@@ -811,6 +833,10 @@ export const register: Register = on => {
                       <Text size="footnote" dimColor tabular>{u.facts}</Text>
                       {u.relay && <Text size="footnote" dimColor tabular>{`Claude relay: ${u.relay}`}</Text>}
                     </Box>
+                    {u.brand === 'local' && memory === 'Unload model' && (
+                      <Button key="free" plain label="Unload the local model from memory" onPress={() => freeLocal($)}><Text size="footnote">{memory}</Text></Button>
+                    )}
+                    {u.brand === 'local' && memory && memory !== 'Unload model' && <Text size="footnote" dimColor>{memory}</Text>}
                   </Box>
                   {u.brand === 'codex' && limits.meters.map(m => (
                     <Box key={m.name} flexDirection="column" gap={0.8}>
