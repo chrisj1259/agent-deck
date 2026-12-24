@@ -150,7 +150,7 @@ def project_of(path, workspaces=()):
 
 def write_folder(a, meta, run_dir):
     """The folder this round may write in. Refused here, before it exists, when the helper could reach the project from it."""
-    folder = Path(meta.get("auto_write") or HOME / "out" / "-".join(new_name(a.seat, a.brief))) if a.write == "auto" else Path(a.write)
+    folder = Path(meta.get("auto_write") or HOME / "out" / "-".join(new_name(a.seat, a.brief))) if a.write == "auto" else Path(a.write).expanduser()
     workspaces = trusted() if a.seat == "gemini" else []
     for d in (run_dir, *meta["read"]):
         if overlaps(folder, d if d == run_dir else project_of(d, workspaces)):
@@ -219,9 +219,9 @@ def codex(a, meta, run_dir, n, cwd):
 
 
 def codex_result(run_dir, n):
-    got, problem = {}, ""
+    got, problem, unstarted = {}, "", 0
     for event in events(run_dir, n):
-        kind = event.get("type")
+        kind, item = event.get("type"), event.get("item") or {}
         if kind == "thread.started":
             got["session"] = event.get("thread_id")
         elif kind == "turn.completed":
@@ -230,6 +230,10 @@ def codex_result(run_dir, n):
             problem = (event.get("error") or {}).get("message") or "Codex did not finish"
         elif kind == "error":
             problem = event.get("message") or problem
+        elif kind == "item.completed" and item.get("type") == "command_execution":
+            unstarted += (item.get("exit_code") or 0) < 0  # Its sandbox could not start it, as over SSH on Windows.
+    if unstarted:
+        got["note"] = f"{unstarted} of its commands could not start"
     if "usage" not in got:  # An error before a finished turn was only a retry.
         got["problem"] = problem or "Codex did not finish"
     return got

@@ -22,6 +22,8 @@ if me == "codex":
     print(json.dumps({{"type": "thread.started", "thread_id": "s1"}}))
     if bad: print(json.dumps({{"type": "turn.failed", "error": {{"message": "quota reached"}}}})); sys.exit(1)
     open(args[args.index("-o") + 1], "w").write(said)
+    for code in (-1, 1, 0) if "BLIND" in brief else (1, 0):
+        print(json.dumps({{"type": "item.completed", "item": {{"type": "command_execution", "exit_code": code}}}}))
     print(json.dumps({{"type": "turn.completed", "usage": {{"output_tokens": 20}}}}))
 elif me == "agy":
     print(json.dumps({{"event": "init", "init": {{"model": "gem"}}}}))
@@ -111,6 +113,10 @@ def main():
         for bad in ("other/new", "trusted/new", "TRUSTED/new"):
             check(2, "Gemini cannot be held", "gemini", "--write", home / bad)
 
+        check(0, "| note: 1 of its commands could not start |", "codex", text="BLIND")
+        assert "note: " not in start("codex").communicate(timeout=30)[0]
+        (home / "wt").mkdir()
+        assert check(0, "| files: ", "codex", "--write", "~/wt")[0]["cwd"] == str(home / "wt")  # PowerShell passes ~ on as it is.
         check(2, "has its own Codex settings", "codex", "--cwd", home / "own")
         check(2, "--network is only", "codex", "--network")
         check(2, "holds no conversation", "codex", "--run-dir", home / "apart")
@@ -143,6 +149,9 @@ def main():
             raise AssertionError("codex outlived its launcher")
         except ProcessLookupError:
             pass
+    for skill in ASK.parents[1].glob("skills/*/SKILL.md"):  # A colon there breaks the YAML for every agent but Claude.
+        about = next(line for line in skill.read_text(encoding="utf-8").splitlines() if line.startswith("description: "))
+        assert ": " not in about[len("description: "):], skill
     print("ask.py: all checks passed")
 
 
