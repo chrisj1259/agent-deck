@@ -14,16 +14,19 @@ const heldOn = (list: readonly Agent[], a: Agent) =>
   a.status === 'waiting' || (a.status === 'running' && a.step === STEPS.Agent) ? childOf(list, a) : undefined
 
 export const isQuiet = (list: readonly Agent[], a: Agent, now: number) =>
-  a.status === 'running' && now - a.seen >= QUIET_MS && !heldOn(list, a)
+  a.status === 'running' && !a.pid && now - a.seen >= QUIET_MS && !heldOn(list, a)
 
 const STATUS = {
   pending: 'waiting', running: 'running', waiting: 'waiting', idle: 'waiting',
   completed: 'done', failed: 'failed', killed: 'stopped',
 } as const
 
+/** Whether Claude Code itself runs it, so it has a transcript and the engine knows of it. */
+export const isClaudes = (a: Spent) => a.rounds === undefined && !a.pid
+
 /** What the engine says of an agent now, laid over its row. The same object when nothing changed. */
 export function merge(a: Agent, info: AgentInfo | undefined, now: number): Agent {
-  if (a.rounds !== undefined) return a
+  if (!isClaudes(a)) return a
   // The engine drops an ended agent; a new one may take a moment to be listed.
   if (!info) return isLive(a) && now - a.start > 5000 ? { ...a, status: 'done', end: now, isStopping: false } : a
   const status = STATUS[info.status]
@@ -75,16 +78,17 @@ export const flow = (out: number, input = 0) => (input ? `${tokens(input)} in ·
 export const price = (usd: number) => (usd < 0.01 ? 'under $0.01' : `about $${usd.toFixed(2)}`)
 
 /** A Claude agent that only passes a question on to Codex: its tokens are Claude's. */
-export const isRelay = (a: Spent) => a.brand === 'codex' && a.rounds === undefined
+export const isRelay = (a: Spent) => a.brand === 'codex' && isClaudes(a)
 
 export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local' } as const
 
 /** Who ran it. Local models share one brand, so a local run goes by its model. */
-export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) : (a.brand === 'local' && a.model) || BRAND[a.brand])
+export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) || BRAND.claude : (a.brand === 'local' && a.model) || BRAND[a.brand])
 
 /** How Claude reached a run outside Claude Code. */
 export const askedLine = (a: Agent) =>
-  a.rounds === undefined ? '' : `Claude asked it ${a.brand === 'local' ? 'on your local model server' : 'with the Council plugin'}.${a.model ? ` Model: ${a.model}.` : ''}`
+  a.pid ? `It was started by a plain command, so its steps, answer and tokens are not known here.${a.model ? ` Model: ${a.model}.` : ''}`
+  : a.rounds === undefined ? '' : `Claude asked it ${a.brand === 'local' ? 'on your local model server' : 'with the Council plugin'}.${a.model ? ` Model: ${a.model}.` : ''}`
 
 /** What the session's agents came to, for each brand that has one. */
 export function usageOf(all: readonly Spent[]) {
@@ -98,7 +102,7 @@ export function usageOf(all: readonly Spent[]) {
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
     // Council and local.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
-    const isPartial = brand !== 'claude' && rows.some(a => isRelay(a) || !a.tokens)
+    const isPartial = rows.some(a => a.pid || (brand !== 'claude' && (isRelay(a) || !a.tokens)))
     return [{
       brand,
       name: BRAND[brand],
@@ -241,7 +245,9 @@ const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'local' } as const
  * The guests a shell command starts through Council, or through this repo's scripts/local.py.
  * shortcut: a follow-up round that names no seat keeps its plain Bash row; read the seat from meta.json when that matters.
  */
-export function guestsOf(command: string) {
+export function guestsOf(typed: string) {
+  // A command split over lines with \ (or ` in PowerShell) is one command.
+  const command = typed.replace(/[\\`]\r?\n/g, ' ')
   if (!/\bpython/.test(command)) return []
   const value = (args: string, flag: string) => {
     const m = new RegExp(`--${flag}[= ]+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(args)

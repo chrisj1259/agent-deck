@@ -4,6 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
+import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
   id, toolUseIds: [`t-${id}`], brand: 'claude', name: id, model: 'claude-sonnet-5-6', isBackground: true,
@@ -48,6 +49,7 @@ test('Council commands name their guests and folder', async () => {
   expect(two.map(g => `${g.brand}|${g.brief}|${g.runDir}`).join()).toBe('codex|my-plan|/tmp/my run,antigravity|b|undefined')
   expect(guestsOf('echo "ask.py codex --run-dir /tmp/elsewhere"').length).toBe(0)
   expect(guestsOf('cat ask.py').length).toBe(0)
+  expect(guestsOf('python3 ask.py codex \\\n  --cwd /p \\\n  --brief "/t/My Plan.md"').map(g => g.brief).join()).toBe('my-plan')
 })
 
 const info = (status: AgentInfo['status'], more: Partial<AgentInfo> = {}) => ({ id: 'a', status, ...more }) as AgentInfo
@@ -424,7 +426,7 @@ test('a local run is found in its own folder, shows its model and step, and brin
   const listed: string[] = []
   on('fs.list', (_, e) => {
     listed.push(e.path)
-    return { value: e.path.endsWith('/.agent-deck/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
+    return { value: e.path.replace(/\\/g, '/').endsWith('/.agent-deck/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
   })
   let rounds: unknown[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
@@ -522,4 +524,97 @@ test('an open hand-off gives its notes and points at the full text, and never ru
   await pane.press({ key: 'hand-open-bare' })
   expect((await pane.find({ type: 'Button', key: 'hand-notes-bare' })) === undefined).toBe(true)
   await pane.unmount()
+})
+
+const began = 1_000_000
+const proc = (pid: string, parent: string, command: string, more: { group?: string; began?: number } = {}) => ({ pid, parent, group: more.group ?? pid, began: more.began ?? began, command })
+const BASE = [proc('1', '0', '/sbin/launchd', { began: 0 }), proc('5', '1', '/A B/claude -p', { began: 0 }), proc('6', '1', '/A B/claude --x', { began: 0 }), proc('7', '1', '/T/Terminal', { began: 0 })]
+
+test('only an agent at work counts, by its program and not by text that names it', () => {
+  const yes = ['/opt/bin/codex exec -m gpt hi', 'codex -c a=b review', '/bin/sh /x y/codex exec', 'node /x/codex.js exec -', '"C:\\Program Files\\nodejs\\node.exe" "C:\\a b\\codex.js" exec -', 'C:\\x\\codex.exe exec', '/x/agy -p hi', '/x/claude --model opus --print hi', 'node /x/codex-companion.mjs task fix']
+  expect(yes.map(c => agentOf(c)?.brand ?? `missed ${c}`).join()).toBe('codex,codex,codex,codex,codex,codex,antigravity,claude,codex')
+  expect(agentOf('/x/codex exec -c model_provider="local" -m qwen')).toEqual({ brand: 'local', model: 'qwen' })
+  const no = ['/bin/zsh -c eval codex exec hi', 'grep codex exec', 'vim /x/codex exec.md', '/x/codex app-server exec', '/x/codex login', '/x/claude plugin test .', '/x/A B/claude --args-from-env', '/usr/bin/tail /x/codex']
+  expect(no.filter(c => agentOf(c)).join()).toBe('')
+})
+
+test('the process list reads the same from ps and from PowerShell', () => {
+  const mac = processesOf('5\n    5     1     5 Wed Dec 23 17:15:06 2026     /x/claude\n')
+  const windows = processesOf('5\r\n5 1 0 1798074906000 C:\\x\\claude.exe\r\n')
+  expect([mac, windows].map(l => `${l?.root} ${l?.all[0]?.parent} ${l?.all[0]?.command}`).join()).toBe('5 1 /x/claude,5 1 C:\\x\\claude.exe')
+  expect(mac?.all[0]?.began).toBe(new Date(2026, 11, 23, 17, 15, 6).getTime())
+  expect(processesOf('')).toBe(undefined)
+})
+
+test('an agent is found however it was started, once, and only in its own session', () => {
+  const call: Call = { id: 'c', command: 'bash "run it.sh"\nx', name: 'Mine', start: began, end: began + 100 }
+  const find = (more: ReturnType<typeof proc>[], rows: Agent[] = [], calls = [call], seen = new Map<string, number>(), now = began + 9000) =>
+    straysOf('5', [...BASE, ...more], calls, rows, seen, now).map(s => `${s.pid}:${s.call?.name}`).join()
+  const shell = proc('10', '5', "/bin/zsh -c eval 'bash \"run it.sh\"\\012x'")
+  expect(find([shell, proc('11', '10', 'bash run it.sh'), proc('12', '11', '/x/codex exec hi')])).toBe('12:Mine')
+  // The wrapper and what it started are one agent.
+  expect(find([shell, proc('12', '10', 'node /x/codex.js exec'), proc('13', '12', '/x/codex exec')])).toBe('12:Mine')
+  // Cut loose: known by the call it began in, by its group, or by its lost parent.
+  expect(find([proc('12', '1', '/x/codex exec', { group: '10' })])).toBe('12:Mine')
+  expect(find([proc('12', '1', '/x/codex exec')], [], [call, { ...call, id: 'd', command: 'other' }])).toBe('12:undefined')
+  const late = began + 600_000
+  expect(find([proc('12', '1', '/x/codex exec', { group: '10', began: late })], [], [call], new Map([['10', late - 1000]]), late)).toBe('12:undefined')
+  expect(find([proc('12', '10', '/x/codex exec', { group: '0', began: late })], [], [call], new Map([['10', late - 1000]]), late)).toBe('12:undefined')
+  expect(find([proc('12', '1', '/x/codex exec', { began: late })], [], [call], new Map([['12', 1]]), late)).toBe('')
+  // Another session's, and one in the person's own terminal.
+  expect(find([proc('12', '6', '/x/codex exec'), proc('13', '7', '/bin/zsh'), proc('14', '13', '/x/codex exec')])).toBe('')
+})
+
+test('a run that has its own row gets no second one', () => {
+  const at = (rows: Partial<Agent>[], command = '/x/codex exec -o /h/.council/runs/1/r1.md', call: Partial<Call> = {}) =>
+    straysOf('5', [...BASE, proc('10', '5', '/bin/zsh -c x'), proc('12', '10', command)], [{ id: 'c', command: 'x', name: '', start: began, ...call }], rows.map(r => agent(r.id ?? 'row', { brand: 'codex', ...r })), new Map(), began + 2000).length
+  expect(at([])).toBe(1)
+  expect(at([{ rounds: 0, runDir: '/h/.council/runs/1' }])).toBe(0)
+  expect(at([{ rounds: 0 }])).toBe(0) // Its folder is not known yet.
+  expect(at([{ rounds: 0, runDir: '/h/.council/runs/2' }])).toBe(1)
+  // A follow-up that names no seat, in the folder of a round that ended before it.
+  expect(at([{ rounds: 0, runDir: '/h/.council/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
+  expect(at([{ id: 'relay' }], undefined, { agentId: 'relay' })).toBe(0)
+  expect(at([{ id: 'helper', brand: 'claude' }], '/x/claude -p hi', { agentId: 'helper' })).toBe(1)
+})
+
+test('a found agent gets a row with no transcript, ends with its process, and Stop ends its whole tree', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const now = new Date(2026, 11, 23, 17, 15, 6).getTime()
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('fs.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('session.append', (_, e, next) => next(e))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  let isUp = true
+  const killed: string[] = []
+  on('process.run', (_, e) => {
+    if (/kill/.test(e.argv[0]!)) killed.push(e.argv.join(' '))
+    const line = (pid: number, parent: number, command: string) => (e.argv[0] === '/bin/sh' ? `${pid} ${parent} ${pid} Wed Dec 23 17:15:06 2026 ${command}` : `${pid} ${parent} 0 ${now} ${command}`)
+    return { value: { exitCode: 0, stderr: '', stdout: ['5', line(5, 1, '/x/claude'), line(10, 5, '/bin/zsh -c bash go.sh'), ...(isUp ? [line(12, 10, '/x/codex exec -m gpt SECRET'), line(13, 12, 'rg x')] : [])].join('\n') } } as never
+  })
+  await $.session.start(START)
+  await $.tool.run({ tool: 'Bash', tool_use_id: 't1', command: 'bash go.sh', description: 'Quiet review', input: { command: 'bash go.sh' } } as never)
+  const pane = () => $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const text = async () => {
+    const p = await pane()
+    const all = (await p.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+    await p.unmount()
+    return all
+  }
+  await clock.advance(6000)
+  expect(/Quiet review.*Working/.test(await text())).toBe(true)
+  expect((await text()).includes('SECRET')).toBe(false)
+  const p = await pane()
+  await p.press({ key: `open-pid-12-${now}` })
+  expect((await p.findAll({ type: 'Text' })).some(t => /transcript/.test(t.text))).toBe(false)
+  await p.press({ key: `stop-pid-12-${now}` })
+  await p.unmount()
+  expect(/kill -TERM 13 12$|taskkill.exe \/PID 12 \/T \/F$/.test(killed.join())).toBe(true)
+  isUp = false
+  await clock.advance(6000)
+  expect((await text()).includes('Stopped')).toBe(true)
 })

@@ -40,7 +40,7 @@ For Codex and Gemini, with that plugin and the provider's own tool signed in, ju
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run gets its own row. The deck shows only runs Claude starts through that plugin or the local launcher below, not ones you start yourself in another window. Other providers are not supported yet.
+Each run gets its own row. An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
 
 ### Local models
 
@@ -131,7 +131,7 @@ The deck makes no network calls of its own and sends nothing anywhere. On your c
 
 - reads the run folders of the council skill and of the local launcher, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
-- lists processes to see whether a Codex, Gemini or local run is alive, and ends one only when you press Stop on it;
+- lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
 
 The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
@@ -144,6 +144,7 @@ The local launcher, `scripts/local.py`, runs only when Claude hands a task to a 
 ## Limits
 
 - Linux is not supported.
+- An agent that a plain command starts can be missed if it lasts only a few seconds. One reached over SSH, over a web API or through another app's terminal is not seen. On Windows the search rests after an hour without a command.
 - A finished Gemini run has not been tested live.
 - Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
 - The mod API is young. A Claude Code update can break this.

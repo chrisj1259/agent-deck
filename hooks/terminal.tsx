@@ -2,7 +2,7 @@ import type { Elements } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Move } from '../types'
 import {
-  askedLine, duration, flow, grouped, handOffTotal, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf, whoOf,
+  askedLine, duration, flow, grouped, handOffTotal, isClaudes, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf, whoOf,
 } from './logic'
 
 type Deck = {
@@ -83,7 +83,7 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
             <Text maxLines={6}>{`${a.status === 'stopped' ? 'Last step: ' : ''}${lineOf(list, a)}`}</Text>
             {facts && <Text dimColor>{facts}</Text>}
             {notes && <Text dimColor>{notes}</Text>}
-            {a.rounds === undefined && <Button key={`view-${a.id}`} plain onPress={() => d.view(a.id)}>View transcript →</Button>}
+            {isClaudes(a) && <Button key={`view-${a.id}`} plain onPress={() => d.view(a.id)}>View transcript →</Button>}
           </Box>
         )}
       </Box>

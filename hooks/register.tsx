@@ -4,9 +4,10 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Agent, HandOff, Limits, Spent } from '../types'
 import { GLYPH, ICON, LOGO } from './icons'
 import {
-  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
+  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
   stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
+import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
 import { drawTerminal } from './terminal'
 
 const NAME = 'agent-deck'
@@ -28,6 +29,9 @@ type $ = EngineInterface
 
 let alerts: string[] = []
 let isPolling = false
+// The shell commands Claude ran, and the processes seen below this session: what an agent found in the process list is told by.
+let calls: Call[] = []
+const seen = new Map<string, number>()
 // Rows whose Stop is under way: a second press would only report that the first one worked.
 const stopping = new Set<string>()
 // For /deck-check: what came of the pane opening by itself, of the last Stop and of the last alert.
@@ -78,7 +82,7 @@ async function add($: $, agent: Agent) {
     const row = old ? { ...old, ...agent, ...(isLive(old) ? { start: old.start } : {}), tokens: old.tokens, end: undefined, toolUseIds: [...old.toolUseIds, ...agent.toolUseIds] } : agent
     const all = [...list.filter(a => a !== old), row]
     const kept = trim(all)
-    dropped = all.filter(a => !kept.includes(a)).map(({ id, brand, rounds, tokens, input, cost }) => ({ id, brand, rounds, tokens, input, cost }))
+    dropped = all.filter(a => !kept.includes(a)).map(({ id, brand, rounds, pid, tokens, input, cost }) => ({ id, brand, rounds, pid, tokens, input, cost }))
     return kept
   })
   if (dropped.length > 0) await update($, goneAtom, gone => [...gone.filter(g => !dropped.some(d => d.id === g.id)), ...dropped])
@@ -201,6 +205,43 @@ async function pollGuests($: $, now: number) {
   }
 }
 
+// ---- Agents that a plain command started, found in the process list ----
+
+const processes = async ($: $) =>
+  processesOf((await $.process.run(isWindows($) ? LIST.windows : LIST.mac, { env: { LC_ALL: 'en_US.UTF-8' } }).catch(() => undefined))?.stdout ?? '')
+
+async function pollStrays($: $, now: number) {
+  const found = await processes($)
+  // No list is not an ending.
+  if (!found) return
+  const alive = new Set(found.all.map(strayId))
+  const ended = (await read($, agentsAtom)).filter(a => a.pid && isLive(a) && !alive.has(a.id))
+  for (const a of ended) await patch($, a.id, () => ({ status: a.isStopping ? 'stopped' : 'done', step: 'Ended', end: now, isStopping: false }))
+  announce($, ended.map(a => ({ ...a, status: a.isStopping ? 'stopped' : 'done' })))
+  for (const { call, ...agent } of straysOf(found.root, found.all, calls, await read($, agentsAtom), seen, now))
+    await add($, {
+      ...agent,
+      toolUseIds: call ? [call.id] : [],
+      ...(call?.agentId ? { parentId: call.agentId } : {}),
+      name: call?.name || `${BRAND[agent.brand]} run`,
+      isBackground: true,
+      status: 'running',
+      step: 'Working',
+      tokens: 0,
+      seen: now,
+    })
+}
+
+async function stopStray($: $, a: Agent): Promise<string> {
+  const found = await processes($)
+  if (!found) return 'the process list could not be read.'
+  // The number and the start time together: a number alone may be another program's by now.
+  if (!found.all.some(p => strayId(p) === a.id)) return 'it has already ended.'
+  const argv = isWindows($) ? ['taskkill.exe', '/PID', a.pid!, '/T', '/F'] : ['/bin/kill', '-TERM', ...treeOf(found.all, a.pid!)]
+  const done = await $.process.run(argv).catch(err => ({ exitCode: 1, stderr: String(err) }))
+  return done.exitCode === 0 ? '' : done.stderr || 'the system refused.'
+}
+
 // ---- Timers ----
 
 async function pollAgents($: $, now: number) {
@@ -258,6 +299,9 @@ async function tick($: $, count: number) {
       await pollAgents($, now)
       if (count % 2 === 0) await pollGuests($, now)
     }
+    // Reading the list takes 40 ms on a Mac and 700 ms on Windows, so it starts with the first command, and rests on Windows after an idle hour.
+    const isDue = isWindows($) ? count % 5 === 0 && (now - (calls.at(-1)?.start ?? 0) < 3_600_000 || (await read($, agentsAtom)).some(a => a.pid && isLive(a))) : count % 2 === 0
+    if (calls.length > 0 && isDue) await pollStrays($, now)
     if (count % 15 === 0) await measure($, now)
   } finally {
     isPolling = false
@@ -297,8 +341,7 @@ async function stopOnce($: $, id: string) {
     return ran.deny ?? ('isError' in ran && ran.isError ? ran.text || 'it reported an error' : '')
   }
   if (agent) await tellStop($, agent)
-  const guest = agent?.rounds === undefined ? undefined : agent
-  const why = guest ? await stopGuest($, guest) : await viaClaude()
+  const why = agent?.pid ? await stopStray($, agent) : agent && !isClaudes(agent) ? await stopGuest($, agent) : await viaClaude()
   lastStop = why ? `refused: ${why}` : 'accepted'
   if (why) await update($, noteAtom, () => `Could not stop it: ${why} You can ask Claude to stop it.`)
   // The row says Stopped once the engine does.
@@ -429,6 +472,8 @@ export const register: Register = on => {
     // The PowerShell tool exists on Windows only, so its input is not in every machine's types.
     const { command, description } = e as { command: string; description?: string }
     const guests = guestsOf(command)
+    const call: Call = { id: e.tool_use_id, command, name: description ?? '', start: await $.clock.now(), ...(e.agentId ? { agentId: e.agentId } : {}) }
+    calls = [...calls.slice(-199), call]
     for (const [i, guest] of guests.entries()) {
       const start = await $.clock.now()
       const before = guest.runDir ? await readMeta($, guest.runDir) : undefined
@@ -451,7 +496,7 @@ export const register: Register = on => {
         rounds: before?.rounds.length ?? 0,
       }).catch(() => undefined)
     }
-    return next(e)
+    return next(e).finally(async () => { call.end = await $.clock.now().catch(() => call.start) })
   }).catch(($, e, next) => next(e))
 
   // ---- Commands and presses ----
@@ -599,8 +644,8 @@ export const register: Register = on => {
               {notes && <Text size="footnote" dimColor>{notes}</Text>}
             </Box>
           )}
-          {isOpen && a.rounds === undefined && line}
-          {isOpen && a.rounds === undefined && (
+          {isOpen && isClaudes(a) && line}
+          {isOpen && isClaudes(a) && (
             <Button key={`view-${a.id}`} plain label={`View transcript of ${a.name}`} onPress={() => view($, a.id)}>
               <Box flexDirection="row" gap={0.6} alignItems="center" width="100%" height={1.8} paddingLeft={left + STEP} paddingRight={SIDE}>
                 <Text size="footnote" dimColor>View transcript</Text>
@@ -817,7 +862,7 @@ export const register: Register = on => {
           const kind = quiet ? 'quiet' : a.status
           return (
             <Button key={`chat-${a.id}`} plain label={`${a.name}, ${timeOf(list, a, now)}`}
-              onPress={() => (a.rounds === undefined ? view($, a.id) : showInDeck($, a.id))}>
+              onPress={() => (isClaudes(a) ? view($, a.id) : showInDeck($, a.id))}>
               <Box flexDirection="row" gap={1} alignItems="center" width="100%">
                 <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>

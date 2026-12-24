@@ -1,6 +1,6 @@
 ---
 name: local
-description: Hand a small, self-contained, read-only task to a model running on the user's own computer (LM Studio, Ollama or llama.cpp), such as summarizing files, searching a folder, explaining code or a second look. Use it by your own choice when a task fits, or when the user says "local model", "LM Studio", "Ollama", "ask Qwen" or "run it on my Mac". It can read files and run read-only commands; it cannot edit.
+description: Hand a small, self-contained, read-only task to a model running on the user's own computer (LM Studio, Ollama or llama.cpp), such as summarizing files, searching a folder, explaining code or a second look. Use it by your own choice when a task fits, or when the user says "local model", "LM Studio", "Ollama", "ask Qwen" or "run it on my Mac". It can read files and run read-only commands; it cannot edit. macOS only: do not use it on Windows.
 ---
 
 # Local model
