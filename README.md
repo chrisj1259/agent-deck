@@ -212,7 +212,7 @@ The local launcher, `scripts/local.py`, runs only when Claude hands a task to a 
 - Linux is not supported.
 - An agent that a plain command starts can be missed if it lasts only a few seconds. One reached over SSH, over a web API or through another app's terminal is not seen. On Windows the search rests after an hour without a command. An agent of another session that was cut loose in the same second as a command here can show here too.
 - `scripts/ask.py` was tested live on macOS with Codex 0.180.0 and Claude. With Gemini only a refused run was tested live, because the quota was used up. As main agents, Antigravity and local models are untested.
-- On Windows, `scripts/ask.py` was tested only over SSH: answers, follow-ups, the time limit and refused folders work. Codex could not run any command there, with or without this launcher. Reading and building with Codex from the desktop is untested.
+- On Windows, Codex reads and builds through `scripts/ask.py` from a normal desktop session. Over SSH it answers but could not run any command, with or without this launcher.
 - Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
 - The mod API is young. A Claude Code update can break this.
 
