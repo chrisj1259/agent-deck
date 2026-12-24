@@ -32,14 +32,34 @@ Claude can hand work to other companies' agents. Agent Deck puts them all in the
 | **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
 | **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Council plugin](https://github.com/chaseai-yt/council) |
 | **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | [Council plugin](https://github.com/chaseai-yt/council) |
+| **Local model** (LM Studio) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, [LM Studio](https://lmstudio.ai), the Codex program, Python 3 |
 
-With that plugin and the provider's own tool signed in, just ask Claude:
+For Codex and Gemini, with that plugin and the provider's own tool signed in, just ask Claude:
 
 ```
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run gets its own row. The deck shows only runs Claude starts through that plugin, not ones you start yourself in another window. Other providers are not supported yet.
+Each run gets its own row. The deck shows only runs Claude starts through that plugin or the local launcher below, not ones you start yourself in another window. Other providers are not supported yet.
+
+### Local models
+
+Claude can hand small read-only tasks to a model on your own computer. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". If LM Studio's server or the model is off, Claude asks before it starts anything. Nothing is ever downloaded, and a failed run is not repeated on a cloud model unless you agree.
+
+Load a model that can use tools in LM Studio, with at least 32k context (we tested 128k only), and start its server. That is all for a server on `127.0.0.1:1234` without a key. Codex needs no sign-in for this. For anything else, write `~/.agent-deck/local.json`; every line is optional:
+
+```json
+{
+  "url": "http://127.0.0.1:1234/v1",
+  "key_file": "~/path/to/a/file/with/the/key",
+  "model": "the id the server lists",
+  "allow_remote": false
+}
+```
+
+An address that is not this computer's own loopback is refused until `allow_remote` is `true`. The task and every file the model reads then go to that address.
+
+**This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
 ## What you get
 
@@ -95,22 +115,30 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 ## What it touches
 
-The mod makes no network calls of its own and sends nothing anywhere. On your computer it:
+The deck makes no network calls of its own and sends nothing anywhere. On your computer it:
 
-- reads the run folders of the council skill, for those runs only;
+- reads the run folders of the council skill and of the local launcher, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
-- lists processes to see whether a Codex or Gemini run is alive, and ends one only when you press Stop on it;
+- lists processes to see whether a Codex, Gemini or local run is alive, and ends one only when you press Stop on it;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
+
+The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
+
+- calls the model server in your settings, and starts Codex with that server as its only model;
+- lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
+- keeps each run's task, steps and answer in `~/.agent-deck/runs` until you delete them;
+- gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
 
 ## Limits
 
 - Linux is not supported.
 - A finished Gemini run has not been tested live.
+- Local models: LM Studio on macOS only, one run at a time, no editing. Tested live with one model, Qwen4 35B, on Codex 0.180.0.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
 
-`claude plugin validate .` and `claude plugin test .`
+`claude plugin validate .`, `claude plugin test .` and `python3 scripts/local_test.py`
 
 ## License
 

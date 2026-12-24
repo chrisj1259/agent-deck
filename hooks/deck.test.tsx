@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
-import { duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf } from './logic'
+import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({
   id, toolUseIds: [`t-${id}`], brand: 'claude', name: id, model: 'claude-sonnet-5-6', isBackground: true,
@@ -45,7 +45,7 @@ test('words', async () => {
 
 test('Council commands name their guests and folder', async () => {
   const two = guestsOf('S=/x\npython3 "$S/ask.py" codex --brief "$S/My Plan.md" --run-dir "/tmp/my run" &\npython3 "$S/ask.py" gemini --brief b.md --run-dir $S/r &')
-  expect(two.map(g => `${g.seat}|${g.brief}|${g.runDir}`).join()).toBe('codex|my-plan|/tmp/my run,gemini|b|undefined')
+  expect(two.map(g => `${g.brand}|${g.brief}|${g.runDir}`).join()).toBe('codex|my-plan|/tmp/my run,antigravity|b|undefined')
   expect(guestsOf('echo "ask.py codex --run-dir /tmp/elsewhere"').length).toBe(0)
   expect(guestsOf('cat ask.py').length).toBe(0)
 })
@@ -249,6 +249,22 @@ test('a guest finds its run by the folder name, and tells why it failed', () => 
   expect(runError(null)).toBe('Council reported an error')
 })
 
+test('a local run is known by its launcher, and goes by its model', () => {
+  const found = guestsOf('python3 "/x/scripts/local.py" --brief "/tmp/Find: Dead Code.md" --cwd "/p/codex --brief"')
+  expect(found.map(g => `${g.brand}|${g.brief}`).join()).toBe('local|find-dead-code')
+  expect(guestsOf('cat scripts/local.py --brief x').length + guestsOf('python3 scripts/local_test.py').length).toBe(0)
+  const a = agent('l', { brand: 'local', brief: 'find-dead-code', rounds: 0, model: '', start: new Date(2026, 11, 23, 11, 3, 24, 700).getTime() })
+  expect(isRunOf('110325-local-find-dead-code-5079', a)).toBe(true)
+  expect(isRunOf('110325-gemini-find-dead-code-5079', a)).toBe(false)
+  expect(isRunOf('110325-codex-find-dead-code-5079', a)).toBe(false)
+  expect(whoOf(a)).toBe('Local')
+  expect(whoOf({ ...a, model: 'some-model' })).toBe('some-model')
+  expect(askedLine({ ...a, model: 'some-model' })).toBe('Claude asked it on your local model server. Model: some-model.')
+  expect(askedLine({ ...a, brand: 'codex' })).toBe('Claude asked it with the Council plugin.')
+  expect(usageOf([{ ...a, tokens: 200, input: 5000 }, agent('c', { brand: 'codex', rounds: 0, tokens: 7 })]).map(u => `${u.name}: ${u.facts}`).join('; '))
+    .toBe('Codex: 1 agent · 7 out; Local: 1 agent · 5.0k in · 200 out')
+})
+
 test('Windows paths and command lines are read like the Mac ones', () => {
   expect(homeOf('C:\\Users\\Sam J\\.claude\\mods\\agent-deck')).toBe('C:/Users/Sam J')
   expect(homeOf('/Users/user/mods/agent-deck')).toBe('/Users/user')
@@ -395,6 +411,45 @@ test('a Council run brings its own tokens; a follow-up round does not', async ($
   rounds = [round, round]
   await clock.advance(3000)
   expect(await usageText($)).toBe('Codex | 2 agents · at least 10k in · 512 out')
+})
+
+test('a local run is found in its own folder, shows its model and step, and brings its tokens', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  const listed: string[] = []
+  on('fs.list', (_, e) => {
+    listed.push(e.path)
+    return { value: e.path.endsWith('/.agent-deck/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
+  })
+  let rounds: unknown[] = []
+  on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 codex exec', stderr: '' } }) as never)
+  on('fs.read', (_, e) => ({
+    value: e.path.endsWith('meta.json') ? JSON.stringify({ model: 'some-model', rounds })
+      : e.path.endsWith('.jsonl') ? '{"type":"item.started","item":{"type":"command_execution"}}'
+      : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'All good' : '',
+  }))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  await $.session.start(START)
+  const command = 'python3 "/x/scripts/local.py" --brief /tmp/b.md --cwd /p'
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'l1', command, input: { command } } as never)
+  const text = async () => {
+    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+    const all = (await pane.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+    await pane.unmount()
+    return all
+  }
+  await clock.advance(3000)
+  expect((await text()).includes('some-model · Running a command')).toBe(true)
+  rounds = [{ ok: true, model: 'some-model', usage: { input_tokens: 21000, cached_input_tokens: 15000, output_tokens: 198 } }]
+  await clock.advance(3000)
+  expect(await usageText($)).toBe('Local | 1 agent · 6.0k in · 198 out')
+  expect(listed.some(p => p.includes('.council'))).toBe(false)
 })
 
 test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {

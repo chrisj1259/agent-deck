@@ -77,7 +77,14 @@ export const price = (usd: number) => (usd < 0.01 ? 'under $0.01' : `about $${us
 /** A Claude agent that only passes a question on to Codex: its tokens are Claude's. */
 export const isRelay = (a: Spent) => a.brand === 'codex' && a.rounds === undefined
 
-export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini' } as const
+export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local' } as const
+
+/** Who ran it. Local models share one brand, so a local run goes by its model. */
+export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) : (a.brand === 'local' && a.model) || BRAND[a.brand])
+
+/** How Claude reached a run outside Claude Code. */
+export const askedLine = (a: Agent) =>
+  a.rounds === undefined ? '' : `Claude asked it ${a.brand === 'local' ? 'on your local model server' : 'with the Council plugin'}.${a.model ? ` Model: ${a.model}.` : ''}`
 
 /** What the session's agents came to, for each brand that has one. */
 export function usageOf(all: readonly Spent[]) {
@@ -86,11 +93,11 @@ export function usageOf(all: readonly Spent[]) {
     const usd = sum(a => a.cost ?? 0)
     return [flow(sum(a => a.tokens), sum(a => a.input ?? 0)), usd ? price(usd) : ''].filter(Boolean).join(' · ')
   }
-  return (['claude', 'codex', 'antigravity'] as const).flatMap(brand => {
+  return (['claude', 'codex', 'antigravity', 'local'] as const).flatMap(brand => {
     const rows = all.filter(a => a.brand === brand)
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
-    // Council records no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
+    // Council and local.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
     const isPartial = brand !== 'claude' && rows.some(a => isRelay(a) || !a.tokens)
     return [{
       brand,
@@ -227,22 +234,27 @@ export const isGuest = (command: string, runDir: string) => {
   return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command)
 }
 
+/** The names a run folder can hold for each brand. */
+const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'local' } as const
+
 /**
- * The guests a shell command starts through Council.
+ * The guests a shell command starts through Council, or through this repo's scripts/local.py.
  * shortcut: a follow-up round that names no seat keeps its plain Bash row; read the seat from meta.json when that matters.
  */
 export function guestsOf(command: string) {
-  if (!/\bpython/.test(command) || !command.includes('ask.py')) return []
+  if (!/\bpython/.test(command)) return []
   const value = (args: string, flag: string) => {
     const m = new RegExp(`--${flag}[= ]+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(args)
     return m?.[1] ?? m?.[2] ?? m?.[3]
   }
-  return [...command.matchAll(/\b(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)].map(([, seat, args]) => {
+  const council = command.includes('ask.py') ? [...command.matchAll(/\b(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
+  const local = [...command.matchAll(/\b(local)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
+  return [...council, ...local].map(([, seat, args]) => {
     const dir = value(args!, 'run-dir')
     const file = (value(args!, 'label') ?? value(args!, 'brief') ?? '').split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '')
     return {
-      seat: seat as 'codex' | 'gemini',
-      // Council names a run folder after the brief, cut the same way.
+      brand: seat === 'gemini' ? 'antigravity' as const : seat as 'codex' | 'local',
+      // A run folder is named after the brief, cut the same way.
       brief: file.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40),
       // A path with a shell variable in it cannot be read from here.
       runDir: dir && /^(\/|[A-Za-z]:)/.test(dir) && !dir.includes('$') ? plainPath(dir) : undefined,
@@ -285,7 +297,7 @@ export function stamp(ms: number) {
 
 /** Whether a run folder can be this guest's. The name holds the time, since $.fs.list gives folders no date. */
 export const isRunOf = (folder: string, a: Agent) =>
-  folder.slice(0, 6) >= stamp(a.start).time && folder.slice(6).startsWith(`-${a.brand === 'codex' ? 'codex' : 'gemini'}-${a.brief}-`)
+  a.brand !== 'claude' && folder.slice(0, 6) >= stamp(a.start).time && folder.slice(6).startsWith(`-${SEAT[a.brand]}-${a.brief}-`)
 
 /** The first sentence of a guest's error, without the tool's own prefix. */
 export const runError = (error?: string | null) =>

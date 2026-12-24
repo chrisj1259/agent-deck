@@ -4,8 +4,8 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Agent, HandOff, Limits, Spent } from '../types'
 import { GLYPH, ICON, LOGO } from './icons'
 import {
-  BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
-  stepOf, timeOf, trim, usageOf, whenOf,
+  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
+  stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
 import { drawTerminal } from './terminal'
 
@@ -93,7 +93,7 @@ async function add($: $, agent: Agent) {
 const firstLine = (text: string) =>
   (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
 
-// ---- Codex and Gemini runs, read from Council's run folder ----
+// ---- Codex, Gemini and local runs, read from the run folder that Council or scripts/local.py writes ----
 
 type Meta = { model?: string | null; rounds: { ok?: boolean; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
 const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
@@ -108,7 +108,7 @@ const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
 async function findRun($: $, a: Agent, taken: Set<string>) {
   const home = homeOf($.plugin.root)
   if (!home) return undefined
-  const root = `${home}/.council/runs/${stamp(a.start).day}`
+  const root = `${home}/${a.brand === 'local' ? '.agent-deck' : '.council'}/runs/${stamp(a.start).day}`
   return (await $.fs.list(root).catch(() => []))
     .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
     .map(r => `${root}/${r.name}`)
@@ -153,7 +153,7 @@ async function lastStep($: $, dir: string, round: number) {
   return size ? guestStep(await $.fs.read(path, { offset: Math.max(0, size - 8000) }).catch(() => '')) : undefined
 }
 
-/** Ends only the guest, as Council's own stop does; Council then records it and Claude hears of it. */
+/** Ends only the guest, as Council's own stop does; its launcher then records it and Claude hears of it. */
 async function stopGuest($: $, a: Agent): Promise<string> {
   if (!a.runDir) return 'it is still starting. Try again in a moment.'
   const pid = (await $.fs.read(`${a.runDir}/round.lock`).catch(() => '')).trim()
@@ -436,9 +436,9 @@ export const register: Register = on => {
         id: `${e.tool_use_id}-${i}`,
         toolUseIds: [e.tool_use_id],
         ...(e.agentId ? { parentId: e.agentId } : {}),
-        brand: guest.seat === 'codex' ? 'codex' : 'antigravity',
+        brand: guest.brand,
         // Claude's own words for the command tell two Codex rows apart; one command with two guests has only one.
-        name: (guests.length === 1 && description) || `${guest.seat === 'codex' ? 'Codex' : 'Gemini'} second opinion`,
+        name: (guests.length === 1 && description) || (guest.brand === 'local' ? 'Local task' : `${BRAND[guest.brand]} second opinion`),
         model: '',
         isBackground: true,
         status: 'running',
@@ -481,7 +481,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`Agent Deck 0.8.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`Agent Deck 0.9.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -542,7 +542,7 @@ export const register: Register = on => {
     const row = ({ agent: a, depth }: { agent: Agent; depth: number }) => {
       const isOpen = open.includes(a.id)
       const live = isLive(a)
-      const who = a.brand === 'claude' ? modelName(a.model) : BRAND[a.brand]
+      const who = whoOf(a)
       const quiet = isQuiet(list, a, now)
       const tone = quiet ? 'warning' : a.status === 'failed' ? 'error' : undefined
       const time = a.status === 'failed' ? 'Failed' : a.status === 'stopped' ? 'Stopped' : timeOf(list, a, now)
@@ -559,7 +559,7 @@ export const register: Register = on => {
         move ? movedLine(move) : '',
         isRelay(a) ? `Relayed by ${modelName(a.model)}.` : '',
         a.asked && modelName(a.asked) !== modelName(a.model) ? `You asked for ${modelName(a.asked)}; it ran on ${modelName(a.model)}.` : '',
-        a.rounds !== undefined ? `Claude asked it with the Council plugin.${a.model ? ` Model: ${a.model}.` : ''}` : '',
+        askedLine(a),
       ].filter(Boolean).join(' ')
       return (
         <Box key={`row-${a.id}`} flexDirection="column">
@@ -823,7 +823,7 @@ export const register: Register = on => {
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>
                 <Box flexGrow={1} flexShrink={100} minWidth={0}>
                   <Text size="footnote" dimColor wrap="truncate-end">
-                    {a.brand === 'claude' ? `${modelName(a.model)} · ${lineOf(list, a)}` : lineOf(list, a)}
+                    {a.brand === 'claude' || a.brand === 'local' ? `${whoOf(a)} · ${lineOf(list, a)}` : lineOf(list, a)}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
