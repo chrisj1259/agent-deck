@@ -6,7 +6,7 @@
 
 It finds LM Studio, Ollama or llama.cpp by itself. For the rest there is ~/.agent-deck/local.json, all optional:
   url           the server to use, such as http://127.0.0.1:1234/v1, instead of the ones it finds
-  key_file      a file that holds the server's API key; default ~/.agent-deck/local.key, if there is one
+  key_file      a file that holds the server's API key; default ~/.agent-deck/local.key, if there is one, for a server on this computer
   model         default: the first loaded model, one that can use tools if possible
   allow_remote  true to accept a url on another computer, or LM Studio with LM Link to one
 
@@ -65,7 +65,9 @@ def settings():
         url = str(found.get("url") or "").rstrip("/")
         parts = urlsplit(url)
         key_file = Path(found.get("key_file") or HOME / "local.key").expanduser()
-        key = key_file.read_text(encoding="utf-8").strip() if found.get("key_file") or key_file.exists() else ""
+        # The usual key is for this computer. Another one gets a key only if the user names its file.
+        is_wanted = found.get("key_file") or (key_file.exists() and (not url or is_here(parts.hostname)))
+        key = key_file.read_text(encoding="utf-8").strip() if is_wanted else ""
     except (OSError, ValueError, AttributeError, TypeError) as err:
         raise Failed(f"The settings in {path} cannot be used: {type(err).__name__}", 2) from None
     if url and (parts.scheme not in ("http", "https") or not parts.hostname or not parts.path.endswith("/v1")):

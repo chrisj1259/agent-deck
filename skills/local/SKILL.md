@@ -1,14 +1,14 @@
 ---
 name: local
-description: Hand a small, self-contained, read-only task to a model running on the user's own computer (LM Studio, Ollama or llama.cpp), such as summarizing files, searching a folder, explaining code or a second look. Use it by your own choice when a task fits, or when the user says "local model", "LM Studio", "Ollama", "ask Qwen" or "run it on my Mac". It can read files and run read-only commands; it cannot edit. macOS only: do not use it on Windows.
+description: Hand a small, self-contained, read-only task to a model running on the user's own computer (LM Studio, Ollama or llama.cpp), such as summarizing files, searching a folder, explaining code or a second look. Use it by your own choice when a task fits, or when the user says "local model", "LM Studio", "Ollama", "ask Qwen" or "run it on my Mac". It can read files and run read-only commands; it cannot edit. It needs macOS, so do not use it on Windows.
 ---
 
 # Local model
 
-A local model is slower and weaker than you. Give it one clear task with a short answer, and check what it says before you rely on it. Do not use it for edits, for work that needs the web, or for anything urgent.
+A local model is slower and weaker than you. Give it one clear task with a short answer, and check what it says before you rely on it. Do not use it for edits, for work that needs the web, or for anything urgent. **First read `~/.agent-deck/rules.md` if it exists**: the user's own rules beat this page.
 
 1. Write the task to a file with a short, telling name, such as `find-dead-code.md`, in a temporary folder. The model sees nothing of this chat, so name the files and say what the answer should hold. Ask one question, with few instructions, and have it quote the line it relies on.
-2. Run this with Bash, in the background (`run_in_background: true`), with a short `description` of the task. The deck shows that text as the run's name.
+2. Run this in the background. In Claude Code, use Bash with `run_in_background: true` and a short `description` of the task, which the deck shows as the run's name. If you work in a sandbox yourself, as in Codex, ask for approval to run this one command outside it: it needs the model server and `~/.agent-deck`.
 
 ```
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/local.py" --brief "<file>" --cwd "<project folder>"
@@ -18,7 +18,7 @@ It finds the server and a loaded model by itself. If the path above still starts
 
 ## Free the memory
 
-A loaded model keeps its memory while idle. When the user wants it back, run `local.py --free` in place of `--brief` and `--cwd`, or tell them about `/deck free`. Do not do it unasked: other programs may use the same model.
+A loaded model keeps its memory while idle. When the user wants it back, run `local.py --free` in place of `--brief` and `--cwd`, or in Claude Code tell them about `/deck free`. It unloads the model that the next run would use; add `--model <id>` for another. Do not do it unasked: other programs may use the same model.
 
 ## When it does not run
 
@@ -31,4 +31,4 @@ A loaded model keeps its memory while idle. When the user wants it back, run `lo
 - **Exit 2, settings or API key:** tell the user what the message says. For a key, they save it in that file themselves; never ask for it in the chat or read the file. Do not change the settings, above all `allow_remote`, unless they ask.
 - **Any other failure, or the user pressed Stop:** say so. Do not run the task again on a cloud model, such as a subagent or Codex, unless the user agrees.
 
-Not for keeping something from Anthropic: you write the task and read the answer, so both pass through you. If the user wants that, tell them.
+Not for keeping something from the company that runs you: you write the task and read the answer, so both pass through you. If the user wants that, tell them.

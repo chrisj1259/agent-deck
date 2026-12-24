@@ -547,7 +547,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`Agent Deck 0.10.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`Agent Deck 0.10.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),

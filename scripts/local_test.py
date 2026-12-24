@@ -135,6 +135,10 @@ def main():
         check(2, "wants an API key", **alone)
         (deck / "local.key").write_text(KEY)
         check(0, "[local model: ready]", **alone)
+        # 127.1 leads here, but like any name it counts as another computer, which gets a key only by name.
+        other = f"http://127.1:{server.server_port}/v1"
+        check(2, "wants an API key", url=other, key_file=None, allow_remote=True)
+        check(0, "[local model: ready]", url=other, allow_remote=True)
         found_at(1234, "192.0.2.1")  # Another computer's address is never tried.
         assert check_code(*alone.items()) in (3, 6)
 

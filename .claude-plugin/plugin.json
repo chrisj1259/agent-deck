@@ -1,6 +1,6 @@
 {
   "name": "agent-deck",
-  "version": "0.10.0",
-  "description": "Shows this session's subagents, with model, step and time, in a side pane and on their chat rows",
+  "version": "0.10.1",
+  "description": "Shows this session's subagents in a side pane, and teaches the main agent to work with Codex, Gemini, Claude and local models, and can unload the local model",
   "types": "./types/index.d.ts"
 }
