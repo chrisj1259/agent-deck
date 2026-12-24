@@ -32,7 +32,7 @@ Claude can hand work to other companies' agents. Agent Deck puts them all in the
 | **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
 | **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Council plugin](https://github.com/chaseai-yt/council) |
 | **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | [Council plugin](https://github.com/chaseai-yt/council) |
-| **Local model** (LM Studio) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, [LM Studio](https://lmstudio.ai), the Codex program, Python 3 |
+| **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, Codex, Python 3. [Setup](#local-models) |
 
 For Codex and Gemini, with that plugin and the provider's own tool signed in, just ask Claude:
 
@@ -44,9 +44,21 @@ Each run gets its own row. The deck shows only runs Claude starts through that p
 
 ### Local models
 
-Claude can hand small read-only tasks to a model on your own computer. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". If LM Studio's server or the model is off, Claude asks before it starts anything. Nothing is ever downloaded, and a failed run is not repeated on a cloud model unless you agree.
+Claude can hand small read-only tasks to a model on your own computer. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". If the server or the model is off, Claude asks before it starts anything. Nothing is ever downloaded, and a failed run is not repeated on a cloud model unless you agree.
 
-Load a model that can use tools in LM Studio, with at least 32k context (we tested 128k only), and start its server. That is all for a server on `127.0.0.1:1234` without a key. Codex needs no sign-in for this. For anything else, write `~/.agent-deck/local.json`; every line is optional:
+**Setup:** none, if you have a current [Codex](https://developers.openai.com/codex/cli/) (no sign-in needed) and one of these running with a model loaded:
+
+| Server | Found at |
+| --- | --- |
+| [LM Studio](https://lmstudio.ai) | The port and address set in LM Studio |
+| [Ollama](https://ollama.com) | `OLLAMA_HOST`, or port 11434 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Port 8080 |
+
+The model must be able to use tools and be loaded with at least 16k of context; 32k or more is better. Ollama gives Macs with little memory only 4k, so raise it in Ollama's settings. Models that Ollama runs in its cloud are never used.
+
+With LM Link set up in LM Studio, another computer may run the model, so the launcher refuses until you set `allow_remote` below. A server may load a model again if it dropped it while idle.
+
+If LM Studio asks for an API key, save the key in `~/.agent-deck/local.key`. For another server or another computer, write `~/.agent-deck/local.json`; every line is optional:
 
 ```json
 {
@@ -57,7 +69,7 @@ Load a model that can use tools in LM Studio, with at least 32k context (we test
 }
 ```
 
-An address that is not this computer's own loopback is refused until `allow_remote` is `true`. The task and every file the model reads then go to that address.
+Another server must offer the OpenAI Responses API. The launcher never searches your network: another computer is used only if you name it here and set `allow_remote` to `true`. The task and every file the model reads then go there.
 
 **This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
@@ -124,7 +136,7 @@ The deck makes no network calls of its own and sends nothing anywhere. On your c
 
 The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
 
-- calls the model server in your settings, and starts Codex with that server as its only model;
+- looks for a model server on this computer, or calls the one in your settings, and starts Codex with that server as its only model;
 - lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
 - keeps each run's task, steps and answer in `~/.agent-deck/runs` until you delete them;
 - gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
@@ -133,7 +145,7 @@ The local launcher, `scripts/local.py`, runs only when Claude hands a task to a 
 
 - Linux is not supported.
 - A finished Gemini run has not been tested live.
-- Local models: LM Studio on macOS only, one run at a time, no editing. Tested live with one model, Qwen4 35B, on Codex 0.180.0.
+- Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
