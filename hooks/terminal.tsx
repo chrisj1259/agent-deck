@@ -2,7 +2,7 @@ import type { Elements } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Move } from '../types'
 import {
-  BRAND, duration, flow, grouped, handOffTotal, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf,
+  askedLine, duration, flow, grouped, handOffTotal, isClaudes, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf, whoOf,
 } from './logic'
 
 type Deck = {
@@ -42,7 +42,7 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
     const quiet = isQuiet(list, a, now)
     const color = quiet ? 'warning' : a.status === 'failed' ? 'error' : undefined
     const tone = color ? { color } as const : { dimColor: true }
-    const who = a.brand === 'claude' ? modelName(a.model) : BRAND[a.brand]
+    const who = whoOf(a)
     const time = a.status === 'failed' ? 'Failed' : a.status === 'stopped' ? 'Stopped' : timeOf(list, a, now)
     const move = d.moves.get(a.id)
     const facts = [
@@ -54,7 +54,7 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
       move ? movedLine(move) : '',
       isRelay(a) ? `Relayed by ${modelName(a.model)}.` : '',
       a.asked && modelName(a.asked) !== modelName(a.model) ? `You asked for ${modelName(a.asked)}; it ran on ${modelName(a.model)}.` : '',
-      a.rounds !== undefined ? `Claude asked it with the Council plugin.${a.model ? ` Model: ${a.model}.` : ''}` : '',
+      askedLine(a),
     ].filter(Boolean).join(' ')
     return (
       <Box key={`row-${a.id}`} flexDirection="column" paddingLeft={depth * 2}>
@@ -83,7 +83,7 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
             <Text maxLines={6}>{`${a.status === 'stopped' ? 'Last step: ' : ''}${lineOf(list, a)}`}</Text>
             {facts && <Text dimColor>{facts}</Text>}
             {notes && <Text dimColor>{notes}</Text>}
-            {a.rounds === undefined && <Button key={`view-${a.id}`} plain onPress={() => d.view(a.id)}>View transcript →</Button>}
+            {isClaudes(a) && <Button key={`view-${a.id}`} plain onPress={() => d.view(a.id)}>View transcript →</Button>}
           </Box>
         )}
       </Box>

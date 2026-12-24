@@ -5,7 +5,7 @@ export type Agent = {
   /** The chat calls that started or resumed it. */
   toolUseIds: string[]
   parentId?: string
-  brand: 'claude' | 'codex' | 'antigravity'
+  brand: 'claude' | 'codex' | 'antigravity' | 'local'
   name: string
   model: string
   asked?: string
@@ -13,17 +13,19 @@ export type Agent = {
   status: Status
   step: string
   tokens: number
-  /** Council runs only: what it read, without reused text. */
+  /** Council and local runs only: what it read, without reused text. */
   input?: number
   cost?: number
   isStopping?: boolean
   start: number
   seen: number
   end?: number
-  /** Council runs only: its folder once known, the brief's file name, and the rounds it held at the start. */
+  /** Council and local runs only: its folder once known, the brief's file name, and the rounds it held at the start. */
   runDir?: string
   brief?: string
   rounds?: number
+  /** Found in the process list only: its process there. */
+  pid?: string
 }
 
 /** One big file or result Haiku read for Claude: the part of input-router's own card that the deck draws. */
@@ -47,7 +49,7 @@ export type HandOff = {
 export type Move = { agentId: string; from: string; to: string; saved: number | null }
 
 /** What Usage still needs of a row once it has left the list. */
-export type Spent = Pick<Agent, 'id' | 'brand' | 'rounds' | 'tokens' | 'input' | 'cost'>
+export type Spent = Pick<Agent, 'id' | 'brand' | 'rounds' | 'pid' | 'tokens' | 'input' | 'cost'>
 
 /** Codex's plan limits, as its own log last reported them. */
 export type Limits = { at: string; meters: { name: string; percent: number; resetsAt: string }[] }

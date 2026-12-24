@@ -32,14 +32,46 @@ Claude can hand work to other companies' agents. Agent Deck puts them all in the
 | **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
 | **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Council plugin](https://github.com/chaseai-yt/council) |
 | **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | [Council plugin](https://github.com/chaseai-yt/council) |
+| **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, Codex, Python 3. [Setup](#local-models) |
 
-With that plugin and the provider's own tool signed in, just ask Claude:
+For Codex and Gemini, with that plugin and the provider's own tool signed in, just ask Claude:
 
 ```
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run gets its own row. The deck shows only runs Claude starts through that plugin, not ones you start yourself in another window. Other providers are not supported yet.
+Each run gets its own row. An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
+
+### Local models
+
+Claude can hand small read-only tasks to a model on your own computer. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". If the server or the model is off, Claude asks before it starts anything. Nothing is ever downloaded, and a failed run is not repeated on a cloud model unless you agree.
+
+**Setup:** none, if you have a current [Codex](https://developers.openai.com/codex/cli/) (no sign-in needed) and one of these running with a model loaded:
+
+| Server | Found at |
+| --- | --- |
+| [LM Studio](https://lmstudio.ai) | The port and address set in LM Studio |
+| [Ollama](https://ollama.com) | `OLLAMA_HOST`, or port 11434 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Port 8080 |
+
+The model must be able to use tools and be loaded with at least 16k of context; 32k or more is better. Ollama gives Macs with little memory only 4k, so raise it in Ollama's settings. Models that Ollama runs in its cloud are never used.
+
+With LM Link set up in LM Studio, another computer may run the model, so the launcher refuses until you set `allow_remote` below. A server may load a model again if it dropped it while idle.
+
+If LM Studio asks for an API key, save the key in `~/.agent-deck/local.key`. For another server or another computer, write `~/.agent-deck/local.json`; every line is optional:
+
+```json
+{
+  "url": "http://127.0.0.1:1234/v1",
+  "key_file": "~/path/to/a/file/with/the/key",
+  "model": "the id the server lists",
+  "allow_remote": false
+}
+```
+
+Another server must offer the OpenAI Responses API. The launcher never searches your network: another computer is used only if you name it here and set `allow_remote` to `true`. The task and every file the model reads then go there.
+
+**This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
 ## What you get
 
@@ -95,22 +127,31 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 ## What it touches
 
-The mod makes no network calls of its own and sends nothing anywhere. On your computer it:
+The deck makes no network calls of its own and sends nothing anywhere. On your computer it:
 
-- reads the run folders of the council skill, for those runs only;
+- reads the run folders of the council skill and of the local launcher, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
-- lists processes to see whether a Codex or Gemini run is alive, and ends one only when you press Stop on it;
+- lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
+
+The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
+
+- looks for a model server on this computer, or calls the one in your settings, and starts Codex with that server as its only model;
+- lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
+- keeps each run's task, steps and answer in `~/.agent-deck/runs` until you delete them;
+- gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
 
 ## Limits
 
 - Linux is not supported.
+- An agent that a plain command starts can be missed if it lasts only a few seconds. One reached over SSH, over a web API or through another app's terminal is not seen. On Windows the search rests after an hour without a command.
 - A finished Gemini run has not been tested live.
+- Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
 
-`claude plugin validate .` and `claude plugin test .`
+`claude plugin validate .`, `claude plugin test .` and `python3 scripts/local_test.py`
 
 ## License
 

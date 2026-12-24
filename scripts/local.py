@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Hands one read-only task to a model on this computer: Codex is the agent program, a local server runs the model.
+
+  python3 local.py --brief FILE [--cwd DIR] [--model ID] [--timeout SECONDS]
+
+It finds LM Studio, Ollama or llama.cpp by itself. For the rest there is ~/.agent-deck/local.json, all optional:
+  url           the server to use, such as http://127.0.0.1:1234/v1, instead of the ones it finds
+  key_file      a file that holds the server's API key; default ~/.agent-deck/local.key, if there is one
+  model         default: the first loaded model, one that can use tools if possible
+  allow_remote  true to accept a url on another computer, or LM Studio with LM Link to one
+
+Exit codes: 0 answered, 1 failed, 2 wrong use or settings, 3 server off, 4 model not ready, 5 another run is going,
+6 a program is missing.
+Each run keeps its brief, events and answer in ~/.agent-deck/runs, in the shape Agent Deck reads.
+"""
+import argparse
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
+
+if os.name == "nt":
+    sys.exit("Local models need macOS for now.")
+import fcntl
+
+HOME = Path.home() / ".agent-deck"
+KEY_ENV = "AGENT_DECK_LOCAL_KEY"
+# Codex's own instructions and a few read files already take about 12,000 tokens.
+MIN_CONTEXT = 16000
+# Each program's command, and its app on a Mac.
+APPS = {"LM Studio": ("lms", "LM Studio.app"), "Ollama": ("ollama", "Ollama.app"), "llama.cpp": ("llama-server",)}
+OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "unbounded_connection_retries")
+
+
+class Failed(Exception):
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.code = code
+
+
+def is_here(host):
+    """Whether an address is this computer's own: only those can be bound. A name could point anywhere, so it is not."""
+    if host == "localhost":
+        return True
+    try:
+        with socket.socket(socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET) as probe:
+            probe.bind((host, 0))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def settings():
+    path = HOME / "local.json"
+    try:
+        found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        url = str(found.get("url") or "").rstrip("/")
+        parts = urlsplit(url)
+        key_file = Path(found.get("key_file") or HOME / "local.key").expanduser()
+        key = key_file.read_text(encoding="utf-8").strip() if found.get("key_file") or key_file.exists() else ""
+    except (OSError, ValueError, AttributeError, TypeError) as err:
+        raise Failed(f"The settings in {path} cannot be used: {type(err).__name__}", 2) from None
+    if url and (parts.scheme not in ("http", "https") or not parts.hostname or not parts.path.endswith("/v1")):
+        raise Failed(f"The url in {path} must look like http://127.0.0.1:1234/v1", 2)
+    if url and not is_here(parts.hostname) and found.get("allow_remote") is not True:
+        raise Failed(f"The url in {path} is not this computer. Set allow_remote to true there to accept it", 2)
+    return url, key, found.get("model"), found.get("allow_remote") is True
+
+
+def usual_urls():
+    """Where each server listens on this computer. LM Studio and Ollama can be set to another port or address."""
+    lm, ollama, scheme = ("127.0.0.1", 1234), ("127.0.0.1", 11434), "http"
+    try:
+        pointer = Path.home() / ".lmstudio-home-pointer"
+        home = Path(pointer.read_text(encoding="utf-8").strip()) if pointer.exists() else Path.home() / ".lmstudio"
+        saved = json.loads((home / ".internal/http-server-config.json").read_text(encoding="utf-8"))
+        lm = (saved.get("networkInterface") or lm[0], int(saved.get("port") or lm[1]))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass  # LM Studio's own file, which may change: its usual address is the next best guess.
+    try:
+        value = (os.environ.get("OLLAMA_HOST") or "").strip()
+        parts = urlsplit(value if "://" in value else f"//{value}")
+        scheme = parts.scheme or scheme
+        ollama = (parts.hostname or ollama[0], parts.port or {"http": 80, "https": 443}.get(parts.scheme, ollama[1]))
+    except ValueError:
+        pass
+    urls = {}
+    for app, (host, port) in (("LM Studio", lm), ("Ollama", ollama), ("llama.cpp", ("127.0.0.1", 8080))):
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+        if is_here(host):  # Never another computer unless local.json names it.
+            urls[app] = f"{scheme if app == 'Ollama' else 'http'}://{f'[{host}]' if ':' in host else host}:{port}/v1"
+    return urls
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect could lead to another computer, and take the key along."""
+    def redirect_request(self, *_):
+        return None
+
+
+def ask(url, key, body=None):
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"} if key else {},
+                                     data=json.dumps(body).encode() if body else None)
+    try:
+        # No proxy: the server is on this computer or its own network.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(request, timeout=5) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise Failed("The model server refused the API key" if key else
+                         f"The model server wants an API key. Save it in {HOME / 'local.key'}", 2) from None
+        raise Failed(f"The model server answered with error {err.code}") from None
+    except OSError:
+        raise Failed("The model server is off", 3) from None
+    except (ValueError, http.client.HTTPException):
+        raise Failed("The model server gave an answer that makes no sense") from None
+
+
+def is_linked():
+    """Whether LM Link is set up: LM Studio then answers here, but another computer may run the model."""
+    lms = shutil.which("lms") or shutil.which("lms", path=str(Path.home() / ".lmstudio/bin"))
+    if not lms:
+        return False
+    try:
+        out = subprocess.run([lms, "link", "status", "--json"], capture_output=True, text=True, timeout=15).stdout
+        return bool(json.loads(out).get("peers"))
+    except ValueError:
+        return False  # An LM Studio from before LM Link.
+    except (OSError, subprocess.TimeoutExpired, AttributeError):
+        return True
+
+
+def models(url, key):
+    """The server's kind, its loaded models as (id, context size, can use tools), and the ids of the others."""
+    root = url[:-len("/v1")]
+    try:
+        listed = ask(f"{url}/models", key)["data"] or []
+        ids = [m["id"] for m in listed]
+        if any(m.get("owned_by") == "llamacpp" for m in listed):
+            on = [m["id"] for m in listed if (m.get("status") or {}).get("value", "loaded") == "loaded"]
+            sizes = {m["id"]: m.get("context_length") for m in listed}
+            if not any("status" in m for m in listed):  # A server with one model gives its size here instead.
+                sizes = dict.fromkeys(on, (ask(f"{root}/props", key).get("default_generation_settings") or {}).get("n_ctx"))
+            return "llama.cpp", [(i, sizes[i], True) for i in on], [i for i in ids if i not in on]
+        for app, path in (("LM Studio", "/api/v1/models"), ("Ollama", "/api/ps")):
+            try:
+                native = ask(root + path, key)["models"] or []
+            except (Failed, KeyError, TypeError):
+                continue
+            if app == "LM Studio":
+                llms = [m for m in native if m.get("type") == "llm"]
+                on = [(i["id"], (i.get("config") or {}).get("context_length"),
+                       bool((m.get("capabilities") or {}).get("trained_for_tool_use"))) for m in llms for i in m["loaded_instances"]]
+                return app, on, [m["key"] for m in llms if not m["loaded_instances"]]
+            # Ollama also lists models that run in its cloud, not here.
+            cloud = {m["name"] for m in ask(f"{root}/api/tags", key)["models"] or [] if m.get("remote_host")}
+            cloud |= {i for i in [*ids, *(m["name"] for m in native)] if i.endswith("cloud")}
+            on = [(m["name"], m.get("context_length"), "tools" in (ask(f"{root}/api/show", key, {"model": m["name"]}).get("capabilities") or []))
+                  for m in native if m["name"] not in cloud]
+            return app, on, [i for i in ids if i not in cloud and i not in [m[0] for m in on]]
+    except (KeyError, TypeError, AttributeError):
+        raise Failed("The model server gave an answer that makes no sense") from None
+    if any(m.get("owned_by") == "organization_owner" for m in listed):  # LM Studio, with the page that tells hidden.
+        raise Failed("The model server does not say which models are loaded", 4)
+    return "", [(i, None, True) for i in ids], []
+
+
+def pick(url, key, wanted, allow_remote):
+    """The url, key, model and context size to use. Only a loaded model: asking for another can make a server load it unasked."""
+    on, asleep, unfit, wrong = [], [], [], []
+    for app, at in [("", url)] if url else usual_urls().items():
+        # A key is only sent to the server it is for.
+        its_key = key if url or app == "LM Studio" else ""
+        try:
+            kind, ready, rest = models(at, its_key)
+        except Failed as err:
+            if url or (app == "LM Studio" and err.code == 2):
+                wrong.append(err)
+            continue
+        if app and kind != app:
+            continue  # Some other program uses that port.
+        if kind == "LM Studio" and ready and not allow_remote and is_linked():
+            wrong.append(Failed("LM Link is set up in LM Studio, so another computer may run the model and get the files it reads. "
+                                f"To accept that, set allow_remote to true in {HOME / 'local.json'}", 2))
+            continue
+        for model, size, has_tools in ready:
+            if size and size < MIN_CONTEXT:
+                unfit.append(f"{model} (context of {size} tokens, needs {MIN_CONTEXT})")
+            elif kind == "Ollama" and not has_tools:
+                unfit.append(f"{model} (cannot use tools)")
+            else:
+                on.append((has_tools, at, its_key, model, size))
+        asleep += [f"{i} ({kind})" for i in rest]
+    fits = [m for m in on if not wanted or m[3] == wanted]
+    if fits:
+        return max(fits, key=lambda m: m[0])[1:]
+    if wrong:
+        raise wrong[0]
+    if on or asleep or unfit:
+        raise Failed(f"{f'{wanted} is not ready' if wanted else 'No model is ready'}. Loaded: {', '.join(m[3] for m in on) or 'none'}. "
+                     f"Not loaded: {', '.join(asleep) or 'none'}"
+                     + (f". Loaded but not usable: {', '.join(unfit)}" if unfit else ""), 4)
+    folders = Path("/Applications"), Path.home() / "Applications"
+    here = [app for app, names in APPS.items()
+            if any(shutil.which(n) or (Path.home() / ".lmstudio/bin" / n).exists() or any((d / n).exists() for d in folders) for n in names)]
+    if not here:
+        raise Failed("No local model program is installed. It needs LM Studio, Ollama or llama.cpp", 6)
+    raise Failed(f"No local model server with a model is on. Installed: {', '.join(here)}", 3)
+
+
+def write_meta(run_dir, meta):
+    # In one step, so the deck never reads half a file.
+    part = run_dir / "meta.json.part"
+    part.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    part.replace(run_dir / "meta.json")
+
+
+def end(proc):
+    """Ends Codex and the commands it started."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):  # macOS says the latter for one that just ended.
+            break
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    proc.wait()
+
+
+def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
+    text = json.dumps  # A JSON string is a TOML string too.
+    provider = f'{{name="Local",base_url={text(url)},wire_api="responses"' + (f',env_key="{KEY_ENV}"' if key else "") + "}"
+    cmd = [codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+           "-s", "read-only", "-C", str(cwd), "--web-search", "disabled", "-m", model, "-o", str(run_dir / "r1-answer.md")]
+    for value in ('approval_policy="never"', "analytics.enabled=false", "check_for_update_on_startup=false",
+                  'shell_environment_policy.inherit="core"', 'model_provider="local"', f"model_providers.local={provider}",
+                  *([f"model_context_window={int(context)}"] if context else [])):
+        cmd += ["-c", value]
+    for feature in OFF:
+        cmd += ["--disable", feature]
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    if key:
+        env[KEY_ENV] = key
+    # An empty Codex home: no sign-in, no saved settings, and its own logs go when the run ends.
+    home = tempfile.mkdtemp(prefix="agent-deck-")
+    try:
+        return watch(cmd + ["-"], cwd, {**env, "CODEX_HOME": home}, run_dir, timeout)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def watch(cmd, cwd, env, run_dir, timeout):
+    with open(run_dir / "r1-brief.md", "rb") as brief, open(run_dir / "r1-events.jsonl", "wb") as out, \
+            open(run_dir / "r1-stderr.log", "wb") as err:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=brief, stdout=out, stderr=err, env=env, start_new_session=True)
+        try:
+            (run_dir / "round.lock").write_text(str(proc.pid), encoding="utf-8")
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Failed(f"It took longer than {timeout} seconds and was ended") from None
+        finally:
+            end(proc)
+    return code
+
+
+def result(run_dir, code):
+    """The answer and token counts, or why there is none."""
+    usage, problem = None, ""
+    for line in (run_dir / "r1-events.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage") or {}
+        elif event.get("type") == "turn.failed":
+            problem = (event.get("error") or {}).get("message") or ""
+        elif event.get("type") == "error":
+            problem = event.get("message") or problem
+    answer_file = run_dir / "r1-answer.md"
+    answer = answer_file.read_text(encoding="utf-8", errors="replace").strip() if answer_file.exists() else ""
+    if code == 0 and usage is not None and answer:
+        return answer, usage
+    if code in (-signal.SIGTERM, 128 + signal.SIGTERM):
+        raise Failed("It was stopped")
+    if code == 2 and "unexpected argument" in (run_dir / "r1-stderr.log").read_text(encoding="utf-8", errors="replace"):
+        raise Failed("This Codex is too old for local models. Update it", 6)
+    raise Failed(problem or ("The model gave no answer" if code == 0 else f"Codex ended early, with code {code}"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Hand one read-only task to a local model.")
+    ap.add_argument("--brief", required=True, type=Path, help="a file with the task")
+    ap.add_argument("--cwd", default=Path.cwd(), type=Path, help="the folder it works in")
+    ap.add_argument("--model", help="a model id as the server lists it")
+    ap.add_argument("--timeout", default=1800, type=int, help="seconds before the run is ended")
+    a = ap.parse_args()
+    if not a.brief.is_file() or not a.cwd.is_dir():
+        ap.error("--brief must be a file and --cwd a folder")
+
+    stops = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def on_signal(*_):
+        # A second signal must not break the tidying up.
+        for sig in stops:
+            signal.signal(sig, signal.SIG_IGN)
+        raise Failed("It was stopped")
+    for sig in stops:
+        signal.signal(sig, on_signal)
+
+    os.umask(0o077)
+    # The deck finds the run by this name: `guestsOf` and `isRunOf` in hooks/logic.ts cut it the same way.
+    slug = re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", re.sub(r"\.[^.]*$", "", a.brief.name).lower()))[:40]
+    run_dir = HOME / "runs" / time.strftime("%Y%m%d") / f"{time.strftime('%H%M%S')}-local-{slug}-{secrets.token_hex(2)}"
+    run_dir.mkdir(parents=True)
+    (run_dir / "host.pid").write_text(str(os.getpid()), encoding="utf-8")
+    meta = {"seat": "local", "cwd": str(a.cwd.resolve()), "model": a.model, "rounds": []}
+    write_meta(run_dir, meta)
+    done = {"round": 1, "ok": False, "error": None, "usage": None}
+    began, exit_code = time.time(), 0
+    try:
+        shutil.copyfile(a.brief, run_dir / "r1-brief.md")
+        # The system frees this lock when the process ends, however it ends.
+        # shortcut: Codex outlives a launcher that is force-killed, without a time limit; have it watched if that turns up.
+        with open(HOME / "local.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Failed("Another local run is still going. Only one runs at a time", 5) from None
+            codex = shutil.which("codex")
+            if not codex:
+                raise Failed("Codex is not installed. It runs the local model, and needs no sign-in for that", 6)
+            url, key, default, allow_remote = settings()
+            url, key, meta["model"], context = pick(url, key, a.model or default, allow_remote)
+            write_meta(run_dir, meta)
+            code = run_codex(codex, run_dir, a.cwd.resolve(), url, key, meta["model"], context, a.timeout)
+        answer, done["usage"] = result(run_dir, code)
+        done["ok"] = True
+        print(f"{answer}\n\n[local model: {meta['model']}]")
+    except Failed as err:
+        done["error"], exit_code = str(err), err.code
+        print(f"local.py: {err}", file=sys.stderr)
+    except Exception as err:
+        done["error"], exit_code = f"The launcher broke: {type(err).__name__}", 1
+        raise
+    finally:
+        done.update(model=meta["model"], seconds=round(time.time() - began, 1))
+        meta["rounds"].append(done)
+        write_meta(run_dir, meta)
+        for name in ("round.lock", "host.pid"):
+            (run_dir / name).unlink(missing_ok=True)
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
