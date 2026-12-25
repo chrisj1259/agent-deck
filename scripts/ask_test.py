@@ -15,7 +15,7 @@ FAKE = f"""#!{sys.executable}
 import json, os, sys, time
 args, me, brief = sys.argv[1:], os.path.basename(sys.argv[0]), sys.stdin.read()
 if me == "agy": brief = open(args[-1].split("brief at ")[1].split(" with read_file")[0]).read()
-said = json.dumps({{"args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENT_DECK_GUEST"), "brief": brief}})
+said = json.dumps({{"args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENTSTRIP_GUEST"), "brief": brief}})
 if "SLOW" in brief: time.sleep(60)
 bad = "FAIL" in brief
 if me == "codex":
@@ -39,7 +39,7 @@ else:
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
-        project, runs = home / "project", home / ".agent-deck/runs"
+        project, runs = home / "project", home / ".agentstrip/runs"
         for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli"):
             (home / d).mkdir(parents=True)
         (home / ".codex/config.toml").write_text('model = "gpt-x"\nmodel_reasoning_effort = "low"\n[mcp_servers.mail]\nmodel = "no"\n')
@@ -48,7 +48,7 @@ def main():
         for name in ("codex", "agy", "claude"):
             (home / "bin" / name).write_text(FAKE)
             (home / "bin" / name).chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "AGENT_DECK_GUEST")}
+        env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "AGENTSTRIP_GUEST")}
         env.update(HOME=str(home), PATH=f"{home}/bin:/usr/bin:/bin")
 
         def start(seat, *more, text="hi", **extra):
@@ -74,7 +74,7 @@ def main():
         for seat in ("codex", "gemini", "claude"):
             told, run = check(0, f"[{seat} | model: ", seat)
             assert f"-{seat}-my-plan-" in run.name and told["guest"] == "1" and told["cwd"] == str(project) and told["brief"] == "hi", told
-            assert str(run) in " ".join(told["args"])  # The deck knows the process by it.
+            assert str(run) in " ".join(told["args"])  # The strip knows the process by it.
             assert last(run)["rounds"][0]["ok"] and last(run)["rounds"][0]["usage"]["output_tokens"] == 20
             told, again = check(0, "", seat, "--run-dir", run, text="more")
             assert again == run and "s1" in told["args"] and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
@@ -92,7 +92,7 @@ def main():
         for seat in ("codex", "gemini", "claude"):
             told, run = check(0, "| files: ", seat, "--write", "auto")
             out = Path(told["cwd"])
-            assert out.parent == home / ".agent-deck/out" and last(run)["wrote"] == [str(out)]
+            assert out.parent == home / ".agentstrip/out" and last(run)["wrote"] == [str(out)]
             if seat == "codex":
                 assert 'sandbox_mode="workspace-write"' in told["args"] and "sandbox_workspace_write.network_access=false" in told["args"]
             elif seat == "gemini":
@@ -121,7 +121,7 @@ def main():
         check(2, "--network is only", "codex", "--network")
         check(2, "holds no conversation", "codex", "--run-dir", home / "apart")
         check(2, "text in it", "codex", text=" ")
-        check(1, "You are a helper yourself", "codex", AGENT_DECK_GUEST="1")
+        check(1, "You are a helper yourself", "codex", AGENTSTRIP_GUEST="1")
         check(1, "longer than 1 seconds", "codex", "--timeout", 1, text="SLOW")
         (home / "bin/agy").unlink()
         check(6, "agy is not installed", "gemini")
@@ -134,7 +134,7 @@ def main():
                 time.sleep(0.05)
             raise AssertionError("codex never started")
 
-        # The deck's Stop ends the helper's group; Claude ending the launcher ends the helper too.
+        # The strip's Stop ends the helper's group; Claude ending the launcher ends the helper too.
         slow = start("codex", text="SLOW")
         pid = wait_for_codex()
         assert os.getpgid(pid) == pid

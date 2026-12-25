@@ -21,7 +21,7 @@ print(json.dumps({{"type": "item.completed", "item": {{"type": "error", "message
 if "SLOW" in brief: time.sleep(60)
 if "FAIL" in brief:
     print(json.dumps({{"type": "turn.failed", "error": {{"message": "model broke"}}}})); sys.exit(1)
-open(args[args.index("-o") + 1], "w").write(json.dumps({{"args": args, "key": os.environ.get("AGENT_DECK_LOCAL_KEY"),
+open(args[args.index("-o") + 1], "w").write(json.dumps({{"args": args, "key": os.environ.get("AGENTSTRIP_LOCAL_KEY"),
     "proxy": os.environ.get("HTTPS_PROXY"), "home": os.environ["CODEX_HOME"]}}))
 print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 100, "cached_input_tokens": 10, "output_tokens": 20}}}}))
 """
@@ -70,8 +70,8 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
-        deck = home / ".agent-deck"
-        deck.mkdir()
+        strip = home / ".agentstrip"
+        strip.mkdir()
         (home / "bin").mkdir()
         (home / "bin/codex").write_text(FAKE_CODEX)
         (home / "bin/codex").chmod(0o755)
@@ -80,13 +80,13 @@ def main():
         good = {"url": f"http://127.0.0.1:{server.server_port}/v1", "key_file": str(home / "key")}
 
         def start(text="hi", *more, name="My Plan.md", **config):
-            (deck / "local.json").write_text(json.dumps({**good, **config}))
+            (strip / "local.json").write_text(json.dumps({**good, **config}))
             (home / name).write_text(text)
             return subprocess.Popen([sys.executable, str(LOCAL), "--brief", str(home / name), "--cwd", tmp, *more],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         def newest():
-            return max((deck / "runs").glob("*/*"), key=lambda p: p.stat().st_birthtime)
+            return max((strip / "runs").glob("*/*"), key=lambda p: p.stat().st_birthtime)
 
         def check(code, says, *args, **config):
             proc = start(*args, **config)
@@ -133,7 +133,7 @@ def main():
         env["OLLAMA_HOST"] = "127.0.0.1:9"
         found_at(server.server_port, "0.0.0.0")
         check(2, "wants an API key", **alone)
-        (deck / "local.key").write_text(KEY)
+        (strip / "local.key").write_text(KEY)
         check(0, "[local model: ready]", **alone)
         # 127.1 leads here, but like any name it counts as another computer, which gets a key only by name.
         other = f"http://127.1:{server.server_port}/v1"
@@ -174,7 +174,7 @@ def main():
                      "ollama": {"/v1/models": {"data": [{"id": "ready"}]}, "/api/tags": {"models": [{"name": "ready"}]}, "/api/show": {"capabilities": ["tools"]},
                                 "/api/ps": {"models": [{"name": "ready", "context_length": 32768}]}, "/api/generate": {"done": True}},
                      "other": {"/v1/models": {"data": [{"id": "ready"}]}}}[kind]
-            (deck / "local.json").write_text(json.dumps({"url": fake(pages)}))
+            (strip / "local.json").write_text(json.dumps({"url": fake(pages)}))
             (home / "bin/lms").write_text(f"""#!/bin/sh
 case "$1" in link) echo '{{"peers": []}}';; ps) echo '{json.dumps([row])}';; unload) [ "$2" = ready ] && touch "{home}/gone";; esac
 """)
@@ -223,7 +223,7 @@ case "$1" in link) echo '{{"peers": []}}';; ps) echo '{json.dumps([row])}';; unl
 
         def wait_for_codex():
             for _ in range(100):
-                locks = list((deck / "runs").glob("*/*/round.lock"))
+                locks = list((strip / "runs").glob("*/*/round.lock"))
                 if locks and locks[0].read_text():
                     return int(locks[0].read_text())
                 time.sleep(0.05)
@@ -236,7 +236,7 @@ case "$1" in link) echo '{{"peers": []}}';; ps) echo '{json.dumps([row])}';; unl
             except ProcessLookupError:
                 return False
 
-        # The deck's Stop ends Codex's group; a second run meanwhile is refused.
+        # The strip's Stop ends Codex's group; a second run meanwhile is refused.
         slow = start("SLOW")
         pid = wait_for_codex()
         assert os.getpgid(pid) == pid

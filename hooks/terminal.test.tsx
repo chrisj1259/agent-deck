@@ -17,7 +17,7 @@ const seed = (on: On, values: Record<string, unknown>) => {
   on('state.get', (_, e, next) => (e.key in values ? { value: { value: values[e.key], version: 1 } } as never : next(e)))
 }
 const open = ($: Engine, placement: 'dock' | 'inline', view = {}, isFocused = false) => $.ui.mount({
-  plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', surface: 'terminal',
+  plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', surface: 'terminal',
   props: { title: 'Agents', isFocused, bodyColumns: 60, placement, scroll: { offset: 0, bodyRows: 40 }, view },
 })
 

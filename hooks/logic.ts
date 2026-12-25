@@ -90,7 +90,7 @@ export const askedLine = (a: Agent) =>
   a.pid ? `It was started by a plain command, so its steps, answer and tokens are not known here.${a.model ? ` Model: ${a.model}.` : ''}`
   : a.rounds === undefined ? '' : `Claude asked it${a.brand === 'local' ? ' on your local model server' : ''}.${a.model ? ` Model: ${a.model}.` : ''}`
 
-/** What the deck offers for the local model's memory: nothing while it works, and again a minute after it was freed, since anything may have loaded it since. */
+/** What the strip offers for the local model's memory: nothing while it works, and again a minute after it was freed, since anything may have loaded it since. */
 export const memoryOf = (list: readonly Agent[], freed: number, now: number) => {
   if (list.some(a => a.brand === 'local' && isLive(a))) return ''
   return freed < 0 ? 'Unloading' : freed && now - freed < 60_000 ? 'Out of memory' : 'Unload model'

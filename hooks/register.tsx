@@ -10,22 +10,22 @@ import {
 import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
 import { drawTerminal } from './terminal'
 
-const NAME = 'agent-deck'
+const NAME = 'agentstrip'
 // Heads its section in the app's side panel, beside Connectors and Usage.
 const TITLE = 'Agents'
 const GLANCE_ROWS = 6
-const agentsAtom = atom({ plugin: 'agent-deck', key: 'agents' } as const, [] as Agent[], { shape: 'agents-2' })
-const nowAtom = atom({ plugin: 'agent-deck', key: 'now' } as const, 0)
-const openAtom = atom({ plugin: 'agent-deck', key: 'open' } as const, [] as string[])
-const closedAtom = atom({ plugin: 'agent-deck', key: 'isClosed' } as const, false)
+const agentsAtom = atom({ plugin: 'agentstrip', key: 'agents' } as const, [] as Agent[], { shape: 'agents-2' })
+const nowAtom = atom({ plugin: 'agentstrip', key: 'now' } as const, 0)
+const openAtom = atom({ plugin: 'agentstrip', key: 'open' } as const, [] as string[])
+const closedAtom = atom({ plugin: 'agentstrip', key: 'isClosed' } as const, false)
 // Rows trimmed off the list, so Usage still counts the whole session.
-const goneAtom = atom({ plugin: 'agent-deck', key: 'gone' } as const, [] as Spent[], { shape: 'gone-1' })
+const goneAtom = atom({ plugin: 'agentstrip', key: 'gone' } as const, [] as Spent[], { shape: 'gone-1' })
 const NO_LIMITS: Limits = { at: '', meters: [] }
-const limitsAtom = atom({ plugin: 'agent-deck', key: 'codexLimits' } as const, NO_LIMITS, { shape: 'limits-1' })
-const tabAtom = atom({ plugin: 'agent-deck', key: 'tab' } as const, 'agents' as 'agents' | 'handoffs')
+const limitsAtom = atom({ plugin: 'agentstrip', key: 'codexLimits' } as const, NO_LIMITS, { shape: 'limits-1' })
+const tabAtom = atom({ plugin: 'agentstrip', key: 'tab' } as const, 'agents' as 'agents' | 'handoffs')
 // When the local model was last taken out of memory; -1 while that is going on.
-const freedAtom = atom({ plugin: 'agent-deck', key: 'freed' } as const, 0)
-const noteAtom = atom({ plugin: 'agent-deck', key: 'note' } as const, '')
+const freedAtom = atom({ plugin: 'agentstrip', key: 'freed' } as const, 0)
+const noteAtom = atom({ plugin: 'agentstrip', key: 'note' } as const, '')
 
 type $ = EngineInterface
 
@@ -37,11 +37,11 @@ const seen = new Map<string, number>()
 // Rows whose Stop is under way: a second press would only report that the first one worked.
 const stopping = new Set<string>()
 let isFreeing = false
-// For /deck-check: what came of the pane opening by itself, of the last Stop and of the last alert.
+// For /strip-check: what came of the pane opening by itself, of the last Stop and of the last alert.
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
 let lastAlert = 'none yet'
-// The deck button the person moved to or clicked last.
+// The strip button the person moved to or clicked last.
 let focused: string | undefined
 
 // This mod only watches: a write that fails must never reach the work it watches.
@@ -115,7 +115,7 @@ const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
 async function findRun($: $, a: Agent, taken: Set<string>) {
   const home = homeOf($.plugin.root)
   if (!home) return undefined
-  const root = `${home}/.agent-deck/runs/${stamp(a.start).day}`
+  const root = `${home}/.agentstrip/runs/${stamp(a.start).day}`
   return (await $.fs.list(root).catch(() => []))
     .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
     .map(r => `${root}/${r.name}`)
@@ -316,7 +316,7 @@ async function tick($: $, count: number) {
  * Sent before the stop, so it is there when the ending wakes Claude; the words stay true if the stop is refused.
  */
 async function tellStop($: $, a: Agent) {
-  const text = `The user pressed Stop on "${a.name}" in the Agent Deck. If it ended early, that was their choice, not a failure, even where the system says it was stopped by Claude. Do not restart it unless they ask.`
+  const text = `The user pressed Stop on "${a.name}" in agentstrip. If it ended early, that was their choice, not a failure, even where the system says it was stopped by Claude. Do not restart it unless they ask.`
   const message = { type: 'user' as const, content: [{ type: 'text' as const, text }] }
   const tell = (agentId?: string) => $.session.append({ message, ...(agentId ? { agentId } : {}) }).then(r => !r.deny, () => false)
   // A parent that has ended takes no message; the main chat then gets the result.
@@ -400,8 +400,8 @@ async function view($: $, id?: string) {
   if (deny) await update($, noteAtom, () => `Could not open the transcript: ${deny}`)
 }
 
-// A guest has no Claude transcript, so its chat row opens its details in the deck.
-async function showInDeck($: $, id: string) {
+// A guest has no Claude transcript, so its chat row opens its details in the strip.
+async function showInStrip($: $, id: string) {
   await update($, openAtom, ids => [...ids.filter(x => x !== id), id])
   await update($, tabAtom, () => 'agents')
   await update($, closedAtom, () => false)
@@ -422,8 +422,8 @@ const TEXT_GLYPH = { down: '▾', right: '▸', arrow: '→' }
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'deck', description: 'Show or hide the Agent Deck. mute: turn its alerts off or on. free: take the local model out of memory', argumentHint: '[mute|free]' })
-    await $.command.register({ name: 'deck-check', description: 'Print what the Agent Deck recorded, for testing' })
+    await $.command.register({ name: 'strip', description: 'Show or hide agentstrip. mute: turn its alerts off or on. free: take the local model out of memory', argumentHint: '[mute|free]' })
+    await $.command.register({ name: 'strip-check', description: 'Print what agentstrip recorded, for testing' })
     let count = 0
     $.clock.every(1000, () => tick($, count++).catch(() => undefined))
     return started
@@ -520,11 +520,11 @@ export const register: Register = on => {
 
   // ---- Commands and presses ----
 
-  on('command.run', { command: 'deck' }, async ($, e) => {
+  on('command.run', { command: 'strip' }, async ($, e) => {
     if (e.args.trim().toLowerCase() === 'mute') {
       const isMuted = !(await $.store.get('isMuted'))
       await $.store.set('isMuted', isMuted)
-      return { text: isMuted ? 'Agent Deck alerts are off. Type /deck mute to turn them on.' : 'Agent Deck alerts are on.', isTextDisplayOnly: true }
+      return { text: isMuted ? 'agentstrip alerts are off. Type /strip mute to turn them on.' : 'agentstrip alerts are on.', isTextDisplayOnly: true }
     }
     if (e.args.trim().toLowerCase() === 'free')
       return { text: isWindows($) ? 'Local models need macOS for now.' : await freeLocal($), isTextDisplayOnly: true }
@@ -532,10 +532,10 @@ export const register: Register = on => {
     await update($, closedAtom, () => isOpen)
     if (isOpen) await $.ui.close({ id: NAME })
     else await $.ui.open({ id: NAME, title: TITLE })
-    return { text: isOpen ? 'Agent Deck closed.' : 'Agent Deck opened.', isTextDisplayOnly: true }
+    return { text: isOpen ? 'agentstrip closed.' : 'agentstrip opened.', isTextDisplayOnly: true }
   })
 
-  on('command.run', { command: 'deck-check' }, async $ => {
+  on('command.run', { command: 'strip-check' }, async $ => {
     const list = await read($, agentsAtom)
     const now = await $.clock.now()
     const moves = await readMoves($)
@@ -547,7 +547,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`Agent Deck 0.10.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.11.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -888,7 +888,7 @@ export const register: Register = on => {
           const kind = quiet ? 'quiet' : a.status
           return (
             <Button key={`chat-${a.id}`} plain label={`${a.name}, ${timeOf(list, a, now)}`}
-              onPress={() => (isClaudes(a) ? view($, a.id) : showInDeck($, a.id))}>
+              onPress={() => (isClaudes(a) ? view($, a.id) : showInStrip($, a.id))}>
               <Box flexDirection="row" gap={1} alignItems="center" width="100%">
                 <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>

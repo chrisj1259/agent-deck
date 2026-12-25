@@ -1,10 +1,10 @@
 {
-  "name": "agent-deck",
+  "name": "agentstrip",
   "owner": { "name": "chrisj1259" },
-  "description": "Agent Deck, a mod that shows what this session's subagents are doing and helps the main agent use other companies' agents well",
+  "description": "agentstrip, a mod that shows what this session's subagents are doing and helps the main agent use other companies' agents well",
   "plugins": [
     {
-      "name": "agent-deck",
+      "name": "agentstrip",
       "source": "./",
       "description": "Shows this session's subagents with model, step, time and tokens, and teaches the main agent to work with Codex, Gemini, Claude and local models, and can unload the local model"
     }

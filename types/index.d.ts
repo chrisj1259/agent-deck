@@ -28,7 +28,7 @@ export type Agent = {
   pid?: string
 }
 
-/** One big file or result Haiku read for Claude: the part of input-router's own card that the deck draws. */
+/** One big file or result Haiku read for Claude: the part of input-router's own card that the strip draws. */
 export type HandOff = {
   id: string
   session: string
@@ -45,7 +45,7 @@ export type HandOff = {
   full: string | null
 }
 
-/** A subagent model-router moved to another model: the part of its own record that the deck draws. */
+/** A subagent model-router moved to another model: the part of its own record that the strip draws. */
 export type Move = { agentId: string; from: string; to: string; saved: number | null }
 
 /** What Usage still needs of a row once it has left the list. */
@@ -56,7 +56,7 @@ export type Limits = { at: string; meters: { name: string; percent: number; rese
 
 declare module 'claude-code' {
   interface PluginState {
-    'agent-deck': {
+    'agentstrip': {
       agents: Shaped<Agent[]>
       now: number
       open: string[]

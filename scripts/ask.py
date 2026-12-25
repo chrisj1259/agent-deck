@@ -5,11 +5,11 @@
   python3 ask.py <the same one> --brief FILE --run-dir DIR      the next round of that conversation
 
 Without --write the helper cannot change files. With it, it writes only in that folder (Codex also in the
-system's temporary folders), which must be outside the project; `auto` makes one in ~/.agent-deck/out. Connectors, MCP servers and the user's own hooks and rules are off,
+system's temporary folders), which must be outside the project; `auto` makes one in ~/.agentstrip/out. Connectors, MCP servers and the user's own hooks and rules are off,
 except that Antigravity has no switch for the hooks of its plugins.
 
 Exit codes: 0 answered, 1 failed, 2 wrong use, 6 the program is missing.
-Each conversation keeps its briefs, events and answers in ~/.agent-deck/runs, in the shape Agent Deck reads.
+Each conversation keeps its briefs, events and answers in ~/.agentstrip/runs, in the shape agentstrip reads.
 The way each program is held back is adapted from Council, see LICENSE-COUNCIL.
 """
 import argparse
@@ -24,9 +24,9 @@ import sys
 import time
 from pathlib import Path
 
-HOME = Path.home() / ".agent-deck"
+HOME = Path.home() / ".agentstrip"
 WINDOWS = os.name == "nt"
-GUEST = "AGENT_DECK_GUEST"
+GUEST = "AGENTSTRIP_GUEST"
 PROGRAMS = {"codex": "codex", "gemini": "agy", "claude": "claude"}
 CODEX_OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use")
 
@@ -57,13 +57,13 @@ def catch_stops():
 
 
 def new_name(seat, brief):
-    # The deck finds the run by this name: `guestsOf` and `isRunOf` in hooks/logic.ts cut it the same way.
+    # The strip finds the run by this name: `guestsOf` and `isRunOf` in hooks/logic.ts cut it the same way.
     slug = re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", re.sub(r"\.[^.]*$", "", brief.name).lower()))[:40]
     return time.strftime("%Y%m%d"), f"{time.strftime('%H%M%S')}-{seat}-{slug}-{secrets.token_hex(2)}"
 
 
 def write_meta(run_dir, meta):
-    # In one step, so the deck never reads half a file.
+    # In one step, so the strip never reads half a file.
     part = run_dir / "meta.json.part"
     part.write_text(json.dumps(meta, indent=1), encoding="utf-8")
     part.replace(run_dir / "meta.json")
@@ -316,7 +316,7 @@ SEATS = {"codex": (codex, codex_result), "gemini": (gemini, gemini_result), "cla
 
 
 def play(a, meta, run_dir):
-    """One round. Gives its record, which the deck reads, and the exit code."""
+    """One round. Gives its record, which the strip reads, and the exit code."""
     n, began, code = len(meta["rounds"]) + 1, time.time(), 0
     done = {"round": n, "ok": False, "error": None, "usage": None, "wrote": None}
     command, result = SEATS[a.seat]

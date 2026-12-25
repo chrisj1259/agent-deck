@@ -7,7 +7,7 @@ description: How to choose, brief, run and check another agent - Codex (OpenAI),
 
 You are the main agent: you own the task, the result and the talk with the user. A helper is another agent you give one clear piece to.
 
-**First read `~/.agent-deck/rules.md` if it exists.** Those are the user's own rules on who may see what and whom to ask; they beat this page.
+**First read `~/.agentstrip/rules.md` if it exists.** Those are the user's own rules on who may see what and whom to ask; they beat this page.
 
 ## Is it worth it?
 
@@ -47,7 +47,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ask.py" codex --brief "<file>" --cwd "<pr
 
 If the path above still starts with a `$`, use `<the folder of this SKILL.md>/../../scripts/ask.py`. That folder may be a link: on Windows, use the folder it points to. There, `python3` may be `python`.
 
-- Write the helper's name and both paths out in full, and call `python3` directly, not from a script of your own: Agent Deck finds the run that way.
+- Write the helper's name and both paths out in full, and call `python3` directly, not from a script of your own: agentstrip finds the run that way.
 - Run it in the background (in Claude Code `run_in_background: true`, with a short `description`, which becomes the row's name) and work on your own part. A review takes minutes.
 - `--read <folder>` lets it read one more folder. Pass `--model` only when the user or their rules name one. Raise `--effort` only for a hard problem with several possible causes; it uses more quota.
 - **If you work in a sandbox yourself** (Codex, or a local model run by Codex), the helper needs the network and its own files in your home folder. Ask for approval to run this one command outside the sandbox. If you cannot, tell the user.
@@ -77,7 +77,7 @@ Review once. Follow up to test a named finding or a fix, never to ask for more: 
 Add `--write`. The helper then writes only in that folder (Codex also in the system's temporary folders), which must be outside the project:
 
 - **Something new, or its own version to compare:** `--write auto` makes an empty folder. The last line names it.
-- **A change to a project (Codex or Claude):** make a worktree first, `git worktree add -b <branch> <home>/.agent-deck/out/<name>`, and pass that folder to `--write`. Write the home folder out in full, since not every shell knows `~`. It holds the last commit, not uncommitted changes, so mention those. Install what the build needs before you start.
+- **A change to a project (Codex or Claude):** make a worktree first, `git worktree add -b <branch> <home>/.agentstrip/out/<name>`, and pass that folder to `--write`. Write the home folder out in full, since not every shell knows `~`. It holds the last commit, not uncommitted changes, so mention those. Install what the build needs before you start.
 - **Gemini** cannot be held to a worktree. Use `--write auto`.
 
 Codex has no network in its commands. `--network` turns it on for one run; since it can read files outside the project too, ask the user first. A helper cannot commit.

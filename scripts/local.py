@@ -4,15 +4,15 @@
   python3 local.py --brief FILE [--cwd DIR] [--model ID] [--timeout SECONDS]
   python3 local.py --free [--model ID]      takes the model out of memory, if nothing is using it
 
-It finds LM Studio, Ollama or llama.cpp by itself. For the rest there is ~/.agent-deck/local.json, all optional:
+It finds LM Studio, Ollama or llama.cpp by itself. For the rest there is ~/.agentstrip/local.json, all optional:
   url           the server to use, such as http://127.0.0.1:1234/v1, instead of the ones it finds
-  key_file      a file that holds the server's API key; default ~/.agent-deck/local.key, if there is one, for a server on this computer
+  key_file      a file that holds the server's API key; default ~/.agentstrip/local.key, if there is one, for a server on this computer
   model         default: the first loaded model, one that can use tools if possible
   allow_remote  true to accept a url on another computer, or LM Studio with LM Link to one
 
 Exit codes: 0 answered, 1 failed, 2 wrong use or settings, 3 server off, 4 model not ready, 5 another run is going,
 6 a program is missing.
-Each run keeps its brief, events and answer in ~/.agent-deck/runs, in the shape Agent Deck reads.
+Each run keeps its brief, events and answer in ~/.agentstrip/runs, in the shape agentstrip reads.
 """
 import argparse
 import contextlib
@@ -38,7 +38,7 @@ import fcntl
 
 from ask import HOME, Failed, catch_stops, events, new_name, refuse_guest, watch, write_meta
 
-KEY_ENV = "AGENT_DECK_LOCAL_KEY"
+KEY_ENV = "AGENTSTRIP_LOCAL_KEY"
 # Codex's own instructions and a few read files already take about 12,000 tokens.
 MIN_CONTEXT = 16000
 # Each program's command, and its app on a Mac.
@@ -282,7 +282,7 @@ def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
     if key:
         env[KEY_ENV] = key
     # An empty Codex home: no sign-in, no saved settings, and its own logs go when the run ends.
-    home = tempfile.mkdtemp(prefix="agent-deck-")
+    home = tempfile.mkdtemp(prefix="agentstrip-")
     try:
         return watch(cmd + ["-"], cwd, {**env, "CODEX_HOME": home}, run_dir, timeout)
     finally:
