@@ -5,7 +5,7 @@ import {
   askedLine, duration, flow, grouped, handOffTotal, isClaudes, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf, whoOf,
 } from './logic'
 
-type Deck = {
+type Strip = {
   list: Agent[]
   now: number
   open: string[]
@@ -34,8 +34,8 @@ type Deck = {
 const SIGN = { running: '●', waiting: '○', quiet: '◐', done: '✓', failed: '✗', stopped: '■' }
 const BAR = 20
 
-/** The deck for a terminal: whole cells, one line per agent, no cards. */
-export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>, d: Deck) {
+/** The strip for a terminal: whole cells, one line per agent, no cards. */
+export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>, d: Strip) {
   const { list, now, open } = d
   const { running, finished } = grouped(list)
 

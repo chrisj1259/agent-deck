@@ -1,8 +1,8 @@
 <div align="center">
 
-# Agent Deck
+# agentstrip
 
-**Claude, Codex and Antigravity subagents. One deck.**
+**Claude, Codex and Antigravity subagents. One strip.**
 
 Watch, stop and check your agents from all three in one place, without leaving Claude Code.<br>
 A built-in skill teaches your main agent when to ask another one, and how to get a good answer.<br>
@@ -10,7 +10,7 @@ For the Claude desktop app and the terminal, on macOS and Windows.
 
 [Install](#install) · [What you get](#what-you-get) · [Providers](#providers) · [Working with other agents](#working-with-other-agents) · [Local models](#local-models) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
 
-<img src="docs/hero.png" width="100%" alt="A chat with agent rows on the left and Agent Deck on the right, listing four running agents and the finished ones">
+<img src="docs/hero.png" width="100%" alt="A chat with agent rows on the left and agentstrip on the right, listing four running agents and the finished ones">
 
 <sub>All pictures show sample data.</sub>
 
@@ -19,16 +19,18 @@ For the Claude desktop app and the terminal, on macOS and Windows.
 ## Install
 
 ```
-/plugin install agent-deck --marketplace chrisj1259/agent-deck
+/plugin install agentstrip --marketplace chrisj1259/agentstrip
 ```
 
 Then start a new session. This needs Claude Code 2.1.275 or later. It was tested on 2.1.355 and 2.1.357.
+
+This project was called Agent Deck before 0.11.0. If you used it then, install it again under the new name and move your settings: `mv ~/.agent-deck ~/.agentstrip`. The `/deck` commands are now `/strip`.
 
 ## What you get
 
 - **Live rows.** Each agent's real model, current step and time. An agent's own helpers sit under it.
 - **Stop** on every agent that runs in the background.
-- **Results.** Open a finished agent for its answer and tokens, and a Claude agent also for its cost and transcript. For the others the deck shows how the answer begins; the whole of it is in the chat and in the run's folder.
+- **Results.** Open a finished agent for its answer and tokens, and a Claude agent also for its cost and transcript. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
 - **Usage** for this session's agents, added up per provider.
 - **Two skills.** `delegate` helps your main agent use Codex, Gemini and Claude well. `local` hands small jobs to a model on your Mac.
 - **Your memory back.** Unload the local model with one press when you are done with it.
@@ -41,19 +43,19 @@ Then start a new session. This needs Claude Code 2.1.275 or later. It was tested
 <tr>
 <td align="center" valign="top">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/deck-dark.png">
-  <img src="docs/deck-light.png" width="360" alt="The deck in the desktop app: running agents, finished agents, and usage for Claude, Codex and Gemini">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/strip-dark.png">
+  <img src="docs/strip-light.png" width="360" alt="The strip in the desktop app: running agents, finished agents, and usage for Claude, Codex and Gemini">
 </picture>
 </td>
 <td align="center" valign="top">
-<img src="docs/terminal.png" width="400" alt="The same deck drawn as text in the terminal">
+<img src="docs/terminal.png" width="400" alt="The same strip drawn as text in the terminal">
 </td>
 </tr>
 </table>
 
 ## Providers
 
-Claude can hand work to other companies' agents. Agent Deck puts them all in the same list, with the same controls.
+Claude can hand work to other companies' agents. agentstrip puts them all in the same list, with the same controls.
 
 | Provider | Live step and time | Stop | Result | Usage | Needs |
 | --- | :-: | :-: | :-: | --- | --- |
@@ -100,14 +102,14 @@ The advice comes from the makers' own prompting guides and from studies on [revi
 - **It has none of your connectors**, MCP servers, hooks or saved command rules. Antigravity has no switch for the hooks of its plugins.
 - **It cannot start helpers of its own.**
 
-**Your rules.** Write them in `~/.agent-deck/rules.md`, and the skills tell every main agent to read them before it asks anyone. They are instructions, not a lock. For example:
+**Your rules.** Write them in `~/.agentstrip/rules.md`, and the skills tell every main agent to read them before it asks anyone. They are instructions, not a lock. For example:
 
 ```markdown
 - Ask Codex first. Ask two models only when I say so.
 - Codex is my work account: never send it personal files.
 ```
 
-**From another main agent.** Codex, Antigravity, or a local model that runs in one of them can use the same skills, though the deck itself only shows in Claude Code. Both programs look in `~/.agents/skills`, so link the skills there once, from a copy of this repo:
+**From another main agent.** Codex, Antigravity, or a local model that runs in one of them can use the same skills, though the strip itself only shows in Claude Code. Both programs look in `~/.agents/skills`, so link the skills there once, from a copy of this repo:
 
 ```bash
 mkdir -p ~/.agents/skills && ln -s "$PWD/skills/delegate" "$PWD/skills/local" ~/.agents/skills/
@@ -138,7 +140,7 @@ The model must be able to use tools and be loaded with at least 16k of context; 
 
 With LM Link set up in LM Studio, another computer may run the model, so the launcher refuses until you set `allow_remote` below. It asks LM Studio's `lms` tool about that, and cannot tell without it. A server may load a model again if it dropped it while idle.
 
-If LM Studio asks for an API key, save the key in `~/.agent-deck/local.key`. It is sent only to a server on this computer; for another computer, name the file as `key_file` below. For another server or another computer, write `~/.agent-deck/local.json`; every line is optional:
+If LM Studio asks for an API key, save the key in `~/.agentstrip/local.key`. It is sent only to a server on this computer; for another computer, name the file as `key_file` below. For another server or another computer, write `~/.agentstrip/local.json`; every line is optional:
 
 ```json
 {
@@ -151,20 +153,20 @@ If LM Studio asks for an API key, save the key in `~/.agent-deck/local.key`. It 
 
 Another server must offer the OpenAI Responses API and list its models at `/v1/models`. If it is of another kind than the three above, the launcher cannot check whether a model is loaded or runs in a cloud, so name only a server you trust. The launcher never searches your network: another computer is used only if you name it here, or link it in LM Studio, and set `allow_remote` to `true`. The task and every file the model reads then go there.
 
-**Free the memory.** A loaded model keeps its memory while idle. Type `/deck free`, or press **Unload model** under Usage after a local run. That unloads the model the next run would use. In LM Studio it refuses while the model is at work, also for another program; Ollama finishes the current answer first; llama.cpp has to be closed by hand. The server stays on, and other programs that use the model lose it until you load it again.
+**Free the memory.** A loaded model keeps its memory while idle. Type `/strip free`, or press **Unload model** under Usage after a local run. That unloads the model the next run would use. In LM Studio it refuses while the model is at work, also for another program; Ollama finishes the current answer first; llama.cpp has to be closed by hand. The server stays on, and other programs that use the model lose it until you load it again.
 
 **This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
 ## Use
 
-The deck opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns).
+The strip opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns).
 
-- `/deck` shows or hides it.
-- `/deck free` [takes the local model out of memory](#local-models).
-- `/deck mute` turns its alerts off or on, and is remembered.
-- `/deck-check` prints what it recorded, for testing.
+- `/strip` shows or hides it.
+- `/strip free` [takes the local model out of memory](#local-models).
+- `/strip mute` turns its alerts off or on, and is remembered.
+- `/strip-check` prints what it recorded, for testing.
 
-In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and Esc leaves. Do not press Esc inside a running agent's transcript: that can stop the agent. Use "← Main chat".
+In the terminal, Ctrl+X then Tab enters the strip, Tab moves, Enter presses and Esc leaves. Do not press Esc inside a running agent's transcript: that can stop the agent. Use "← Main chat".
 
 **Tokens** read like "62k in · 251 out". "In" leaves out text reused from the cache, so the sum can be lower than the one the app shows.
 
@@ -185,7 +187,7 @@ In the terminal, Ctrl+X then Tab enters the deck, Tab moves, Enter presses and E
 
 ## What it touches
 
-The deck makes no network calls of its own and sends nothing anywhere. On your computer it:
+The strip makes no network calls of its own and sends nothing anywhere. On your computer it:
 
 - reads the run folders of its two launchers, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
@@ -197,14 +199,14 @@ The launcher for Codex, Gemini and Claude, `scripts/ask.py`, runs only when an a
 
 - starts that provider's own tool under your sign-in, so the task and what the helper reads go to that provider;
 - limits it with that tool's own switches. Codex can read any file you can, also outside the project; Gemini and Claude only the folders they are given;
-- keeps each conversation in `~/.agent-deck/runs`, and what helpers build in `~/.agent-deck/out`, until you delete them.
+- keeps each conversation in `~/.agentstrip/runs`, and what helpers build in `~/.agentstrip/out`, until you delete them.
 
 The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
 
 - looks for a model server on this computer, or calls the one in your settings, and starts Codex with that server as its only model;
 - lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
-- keeps each run's task, steps and answer in `~/.agent-deck/runs` until you delete them;
-- unloads the model only when you press Unload model, type `/deck free` or ask for it. Nothing loads it again by itself unless the server is set to;
+- keeps each run's task, steps and answer in `~/.agentstrip/runs` until you delete them;
+- unloads the model only when you press Unload model, type `/strip free` or ask for it. Nothing loads it again by itself unless the server is set to;
 - gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
 
 ## Limits

@@ -84,7 +84,7 @@ test('the model that answered wins over the one asked for', async () => {
 })
 
 const paneProps = {
-  title: 'Agent Deck', isFocused: false, bodyColumns: 46, placement: 'dock',
+  title: 'agentstrip', isFocused: false, bodyColumns: 46, placement: 'dock',
   scroll: { offset: 0, bodyRows: 40 }, view: {},
 } as const
 
@@ -116,12 +116,12 @@ test('an agent is drawn in the pane and on its chat row, on its real model', asy
   })
   now += 124_000
 
-  const glance = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: { ...paneProps, placement: 'widget', anchoredEdges: [] }, surface: 'desktop' })
+  const glance = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: { ...paneProps, placement: 'widget', anchoredEdges: [] }, surface: 'desktop' })
   expect((await glance.find({ type: 'Text', text: /Docs check/ }))?.text).toBe('Docs check')
   expect((await glance.find({ type: 'Button' })) === undefined).toBe(true)
   await glance.unmount()
 
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   expect((await pane.find({ type: 'Text', text: /Docs check/ }))?.text).toBe('Docs check')
   expect((await pane.find({ type: 'Text', text: /Sonnet/ }))?.text).toBe('Sonnet · Starting')
   await pane.press({ key: 'open-a1' })
@@ -130,7 +130,7 @@ test('an agent is drawn in the pane and on its chat row, on its real model', asy
 
   await $.turn.complete({ turnId: 'x', agentId: 'a1', answer: '**All 24 claims hold.**', durationMs: 1, isAborted: false, reason: 'answer' })
   const chat = (id: string) => $.ui.mount({
-    plugin: 'agent-deck', component: 'ToolUse', requestId: id, surface: 'desktop',
+    plugin: 'agentstrip', component: 'ToolUse', requestId: id, surface: 'desktop',
     props: { tool_use_id: id, tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
   })
   const row = await chat('t1')
@@ -149,7 +149,7 @@ test('a reset names the day only when it is not today', () => {
 
 test('with no agents the pane says so, on every surface', async $ => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface })
+    const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface })
     expect((await pane.find({ type: 'Text', text: /No agents yet/ })) !== undefined).toBe(true)
     await pane.unmount()
   }
@@ -168,7 +168,7 @@ test('Stop asks Claude Code to stop that agent', async ($, on) => {
     tool_use_id: 't9', prompt: 'x', description: 'Stop me', subagentType: 'general-purpose', model: 'haiku',
     provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
   })
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   // Pressed twice: the second press asks for nothing.
   await Promise.all([pane.press({ key: 'stop-b1' }), pane.press({ key: 'stop-b1' })])
   expect(JSON.stringify(asked)).toBe('[{"tool":"TaskStop","input":{"task_id":"b1"}}]')
@@ -193,7 +193,7 @@ test('Stop tells Claude it was the person, before the stop', async ($, on) => {
     tool_use_id: 't9', prompt: 'x', description: 'Stop me', subagentType: 'general-purpose', model: 'haiku',
     provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
   })
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   await pane.press({ key: 'stop-b1' })
   await pane.unmount()
   expect(seen.length).toBe(2)
@@ -201,12 +201,12 @@ test('Stop tells Claude it was the person, before the stop', async ($, on) => {
   expect(seen[1]).toBe('stop')
 })
 
-test('/deck free unloads the local model, and says why when it cannot', async ($, on) => {
+test('/strip free unloads the local model, and says why when it cannot', async ($, on) => {
   mock.clock(on, { now: 5000 })
   const asked: string[] = []
   let ran = { exitCode: 0, stdout: 'some-model is out of memory\n', stderr: '' }
   on('process.run', (_, e) => { asked.push(e.argv.slice(1).join(' ').replace(/^.*scripts/, 'scripts')); return { value: ran } as never })
-  const run = async () => (await $.command.run({ command: 'deck', args: 'free' } as never)).text
+  const run = async () => (await $.command.run({ command: 'strip', args: 'free' } as never)).text
   const first = await run()
   if (first === 'Local models need macOS for now.') return // The tests run on Windows too.
   expect(first).toBe('some-model is out of memory.')
@@ -221,13 +221,13 @@ test('the local model can be unloaded only while no local run is going', () => {
     .toBe(',Unload model,Unloading,Out of memory,Unload model')
 })
 
-test('/deck mute is remembered and leaves the pane alone', async ($, on) => {
+test('/strip mute is remembered and leaves the pane alone', async ($, on) => {
   const kept = new Map<string, unknown>()
   let opened = 0
   on('store.get', (_, e) => ({ value: kept.get(e.key) }) as never)
   on('store.set', (_, e) => { kept.set(e.key, e.value); return { value: undefined } as never })
   on('ui.open', () => { opened++; return { value: { isPlaced: true } } })
-  const run = async () => (await $.command.run({ command: 'deck', args: 'mute' } as never)).text
+  const run = async () => (await $.command.run({ command: 'strip', args: 'mute' } as never)).text
   expect(/are off/.test((await run()) ?? '')).toBe(true)
   expect(kept.get('isMuted')).toBe(true)
   expect(/are on/.test((await run()) ?? '')).toBe(true)
@@ -249,7 +249,7 @@ test('the Hand-offs tab shows this chat only, and is absent without input-router
   on('clock.now', () => ({ value: 1 }))
   on('session.id', () => ({ value: 's' }))
   on('state.get', { plugin: 'input-router' }, () => ({ value: { value: cards, version: 1 } }) as never)
-  const mount = () => $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const mount = () => $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   const bare = await mount()
   expect((await bare.find({ type: 'Text', text: /^Hand-offs$/ })) === undefined).toBe(true)
   await bare.unmount()
@@ -288,8 +288,8 @@ test('a local run is known by its launcher, and goes by its model', () => {
 })
 
 test('Windows paths and command lines are read like the Mac ones', () => {
-  expect(homeOf('C:\\Users\\Sam J\\.claude\\mods\\agent-deck')).toBe('C:/Users/Sam J')
-  expect(homeOf('/Users/user/mods/agent-deck')).toBe('/Users/user')
+  expect(homeOf('C:\\Users\\Sam J\\.claude\\mods\\agentstrip')).toBe('C:/Users/Sam J')
+  expect(homeOf('/Users/user/mods/agentstrip')).toBe('/Users/user')
   const at = (dir: string) => guestsOf(`python "C:/x/ask.py" codex --brief "D:\\a\\My Plan.md" --run-dir "${dir}"`)[0]
   expect(`${at('/d/council runs/a')?.runDir}|${at('D:\\council runs\\a')?.runDir}|${at('runs/a')?.runDir}`).toBe('D:/council runs/a|D:/council runs/a|undefined'.replace('D', 'd'))
   expect(at('/d/x')?.brief).toBe('my-plan')
@@ -340,7 +340,7 @@ const spawn = ($: Engine, more: { description?: string; subagentType?: string } 
 })
 /** The pane's Usage group as text, or nothing. */
 const usageText = async ($: Engine) => {
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   const words = (await pane.findAll({ type: 'Text' })).map(t => t.text)
   await pane.unmount()
   return words.includes('Usage') ? words.slice(words.indexOf('Usage') + 1).join(' | ') : ''
@@ -446,7 +446,7 @@ test('a local run is found in its own folder, shows its model and step, and brin
   const listed: string[] = []
   on('fs.list', (_, e) => {
     listed.push(e.path)
-    return { value: e.path.replace(/\\/g, '/').endsWith('/.agent-deck/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
+    return { value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
   })
   let rounds: unknown[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
@@ -461,7 +461,7 @@ test('a local run is found in its own folder, shows its model and step, and brin
   const command = 'python3 "/x/scripts/local.py" --brief /tmp/b.md --cwd /p'
   await $.tool.run({ tool: 'Bash', tool_use_id: 'l1', command, input: { command } } as never)
   const text = async () => {
-    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+    const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
     const all = (await pane.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
     await pane.unmount()
     return all
@@ -493,7 +493,7 @@ test('a run in PowerShell gets a row, and ends only when its process is known to
   const command = 'python "/x/ask.py" codex --brief b.md --run-dir "/tmp/r"'
   await $.tool.run({ tool: 'PowerShell', tool_use_id: 'p1', command, input: { command } } as never)
   const stops = async () => {
-    const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+    const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
     const button = await pane.find({ type: 'Button', key: 'stop-p1-0' })
     await pane.unmount()
     return button !== undefined
@@ -518,7 +518,7 @@ test('model-router\'s move is said in the agent\'s details, with what it saved',
     tool_use_id: 't1', prompt: 'x', description: 'Moved', subagentType: 'general-purpose',
     provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-6', background: true, fork: false,
   })
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   await pane.press({ key: 'open-m1' })
   expect((await pane.find({ type: 'Text', text: /moved it from Opus to Haiku/ })) !== undefined).toBe(true)
   await pane.unmount()
@@ -530,7 +530,7 @@ test('an open hand-off gives its notes and points at the full text, and never ru
   on('session.id', () => ({ value: 's' }))
   on('state.get', { plugin: 'input-router' }, () => ({ value: { value: [hand('a.command', { detail: '/d/n.md', full: '/x/a.command' }), hand('bare')], version: 1 } }) as never)
   on('process.run', (_, e) => { ran.push(e.argv.join(' ')); return { value: { exitCode: 0, stdout: '', stderr: '' } } as never })
-  const pane = await $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   await pane.press({ key: 'tab-handoffs' })
   await pane.press({ key: 'hand-open-a.command' })
   // The links use the Mac's own opener, so Windows has none.
@@ -585,14 +585,14 @@ test('an agent is found however it was started, once, and only in its own sessio
 })
 
 test('a run that has its own row gets no second one', () => {
-  const at = (rows: Partial<Agent>[], command = '/x/codex exec -o /h/.agent-deck/runs/1/r1.md', call: Partial<Call> = {}) =>
+  const at = (rows: Partial<Agent>[], command = '/x/codex exec -o /h/.agentstrip/runs/1/r1.md', call: Partial<Call> = {}) =>
     straysOf('5', [...BASE, proc('10', '5', '/bin/zsh -c x'), proc('12', '10', command)], [{ id: 'c', command: 'x', name: '', start: began, ...call }], rows.map(r => agent(r.id ?? 'row', { brand: 'codex', ...r })), new Map(), began + 2000).length
   expect(at([])).toBe(1)
-  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/1' }])).toBe(0)
+  expect(at([{ rounds: 0, runDir: '/h/.agentstrip/runs/1' }])).toBe(0)
   expect(at([{ rounds: 0 }])).toBe(0) // Its folder is not known yet.
-  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/2' }])).toBe(1)
+  expect(at([{ rounds: 0, runDir: '/h/.agentstrip/runs/2' }])).toBe(1)
   // A follow-up that names no seat, in the folder of a round that ended before it.
-  expect(at([{ rounds: 0, runDir: '/h/.agent-deck/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
+  expect(at([{ rounds: 0, runDir: '/h/.agentstrip/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
   expect(at([{ id: 'relay' }], undefined, { agentId: 'relay' })).toBe(0)
   expect(at([{ id: 'helper', brand: 'claude' }], '/x/claude -p hi', { agentId: 'helper' })).toBe(1)
 })
@@ -617,7 +617,7 @@ test('a found agent gets a row with no transcript, ends with its process, and St
   })
   await $.session.start(START)
   await $.tool.run({ tool: 'Bash', tool_use_id: 't1', command: 'bash go.sh', description: 'Quiet review', input: { command: 'bash go.sh' } } as never)
-  const pane = () => $.ui.mount({ plugin: 'agent-deck', component: 'Pane', requestId: 'agent-deck', props: paneProps, surface: 'desktop' })
+  const pane = () => $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
   const text = async () => {
     const p = await pane()
     const all = (await p.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
