@@ -35,7 +35,8 @@ export function merge(a: Agent, info: AgentInfo | undefined, now: number): Agent
   const next: Agent = {
     ...a,
     status,
-    model: info.usage?.at(-1)?.model ?? info.lastRequest?.model ?? a.model,
+    // Not from `usage`: that also lists the models of its advisor and other side requests.
+    model: info.lastRequest?.model ?? info.model ?? a.model,
     tokens: Math.max(a.tokens, (info.usage ?? []).reduce((n, u) => n + u.output_tokens, 0)),
     ...(input ? { input } : {}),
     ...(info.cost ? { cost: info.cost.usd } : {}),
@@ -82,8 +83,11 @@ export const isRelay = (a: Spent) => a.brand === 'codex' && isClaudes(a)
 
 export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local' } as const
 
-/** Who ran it. Local models share one brand, so a local run goes by its model. */
-export const whoOf = (a: Agent) => (a.brand === 'claude' ? modelName(a.model) || BRAND.claude : (a.brand === 'local' && a.model) || BRAND[a.brand])
+/** Who ran it. Local models share one brand, so a local run goes by its model. A relay's model is Claude's, not Codex's. */
+export const whoOf = (a: Agent) =>
+  a.brand === 'claude' ? modelName(a.model) || BRAND.claude
+  : a.brand === 'codex' && a.model && !isRelay(a) ? `${BRAND.codex} ${a.model}`
+  : (a.brand === 'local' && a.model) || BRAND[a.brand]
 
 /** How Claude reached a run outside Claude Code. */
 export const askedLine = (a: Agent) =>

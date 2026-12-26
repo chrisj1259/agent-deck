@@ -24,7 +24,7 @@ const open = ($: Engine, placement: 'dock' | 'inline', view = {}, isFocused = fa
 const LIST = [
   agent('lead', { step: 'Starting a helper' }), agent('helper', { parentId: 'lead', seen: 200_000 }), agent('silent'),
   agent('bad', { status: 'failed', step: 'No such file', end: 9 }),
-  agent('gpt', { brand: 'codex', status: 'done', rounds: 0, step: 'Looks fine', end: 8, tokens: 7, input: 12_900 }),
+  agent('gpt', { brand: 'codex', model: 'gpt-6.2-sol', status: 'done', rounds: 0, step: 'Looks fine', end: 8, tokens: 7, input: 12_900 }),
 ]
 
 test('each agent is one line with its sign, who runs it and its step', async ($, on) => {
@@ -35,7 +35,7 @@ test('each agent is one line with its sign, who runs it and its step', async ($,
   expect(await line('silent')).toBe('◐ silent  Sonnet · Running a command')
   expect(await line('bad')).toBe('✗ bad  Sonnet · No such file')
   // No logo here, so the line itself says it was Codex.
-  expect(await line('gpt')).toBe('✓ gpt  Codex · Looks fine')
+  expect(await line('gpt')).toBe('✓ gpt  Codex gpt-6.2-sol · Looks fine')
   expect((await pane.find({ type: 'Button', key: 'stop-helper' })) !== undefined).toBe(true)
   expect((await pane.find({ type: 'Button', key: 'stop-bad' })) === undefined).toBe(true)
   await pane.unmount()
