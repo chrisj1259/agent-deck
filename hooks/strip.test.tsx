@@ -78,9 +78,23 @@ test('the engine decides when an agent ends, and may take it back', async () => 
 })
 
 test('the model that answered wins over the one asked for', async () => {
-  const usage = [{ model: 'claude-opus-5-6', output_tokens: 40 }] as unknown as AgentInfo['usage']
-  const next = merge(agent('a'), info('running', { usage }), 10)
-  expect(`${modelName(next.model)} ${next.tokens}`).toBe('Opus 40')
+  const lastRequest = { at: 5, model: 'claude-opus-5-6' } as AgentInfo['lastRequest']
+  expect(modelName(merge(agent('a'), info('running', { lastRequest }), 10).model)).toBe('Opus')
+})
+
+test('an Opus advisor does not make a Sonnet agent look like Opus', async () => {
+  const usage = [{ model: 'claude-sonnet-5-6', output_tokens: 40 }, { model: 'claude-opus-5-6', output_tokens: 2 }] as unknown as AgentInfo['usage']
+  const lastRequest = { at: 5, model: 'claude-sonnet-5-6' } as AgentInfo['lastRequest']
+  const next = merge(agent('a'), info('running', { usage, lastRequest }), 10)
+  expect(`${modelName(next.model)} ${next.tokens}`).toBe('Sonnet 42')
+  expect(modelName(merge(agent('a'), info('running', { usage, model: 'claude-sonnet-5-6' }), 10).model)).toBe('Sonnet')
+})
+
+test('a Codex run shows its model, and a relay never shows Claude\'s as Codex\'s', () => {
+  const run = agent('c', { brand: 'codex', rounds: 0, model: 'gpt-6.2-sol' })
+  expect(whoOf(run)).toBe('Codex gpt-6.2-sol')
+  expect(whoOf({ ...run, model: '' })).toBe('Codex')
+  expect(whoOf(agent('r', { brand: 'codex', model: 'claude-haiku-5-5' }))).toBe('Codex')
 })
 
 const paneProps = {

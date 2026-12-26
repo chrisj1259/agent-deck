@@ -547,7 +547,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`agentstrip 0.11.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.11.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -894,7 +894,7 @@ export const register: Register = on => {
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>
                 <Box flexGrow={1} flexShrink={100} minWidth={0}>
                   <Text size="footnote" dimColor wrap="truncate-end">
-                    {a.brand === 'claude' || a.brand === 'local' ? `${whoOf(a)} · ${lineOf(list, a)}` : lineOf(list, a)}
+                    {a.brand === 'antigravity' ? lineOf(list, a) : `${whoOf(a)} · ${lineOf(list, a)}`}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
