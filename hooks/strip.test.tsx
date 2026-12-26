@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 import type { Agent, HandOff } from '../types'
 import { LOGO } from './icons'
 import { logoOf, MAKER } from './makers'
-import { seatOf, signedBy, taskOf } from './helpers'
+import { isReport, seatOf, taskOf } from './helpers'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
@@ -929,24 +929,22 @@ test('another program answers a helper agent, Claude\'s model never does', async
   expect(argv.length + asked).toBe(0)
 })
 
-test('a helper\'s report is one line until it is pressed, and no other message is touched', async $ => {
-  expect(signedBy('PLUM\n\n[pi | model: qwen4-35b]')).toEqual({ brand: 'local', model: 'qwen4-35b' })
-  expect(signedBy('Hi\n\n[codex | model: gpt-6 | note: 1 failed]\n')).toEqual({ brand: 'codex', model: 'gpt-6' })
-  expect(signedBy('Hi\n\n[OpenRouter model: x/y] cost $0.002')).toEqual({ brand: 'openrouter', model: 'x/y' })
-  expect(signedBy('[pi | model: x] is what it said.\nBye')).toBe(undefined)
-  const texts = async (props: object, press = false) => {
-    const row = await $.ui.mount({ plugin: 'agentstrip', component: 'UserMessage', requestId: 'm1', surface: 'desktop', props: { origin: { kind: 'coordinator' }, isExpanded: false, ...props } } as never)
-    const button = await row.find({ type: 'Button', key: 'report-m1' })
-    if (press) await row.press({ key: 'report-m1' })
-    const all = (await row.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+test('a helper\'s report is not shown in the chat, and no other message is touched', async ($, on) => {
+  let drawn = false
+  on('ui.render', { component: 'UserMessage' }, (_, e, next) => { drawn = true; return next(e) })
+  const text = 'Note: The classifier was unavailable.\n\n  PLUM\n  \n  [pi | model: qwen4-35b]'
+  expect(isReport('agentstrip:pi', 'ask.py: it broke')).toBe(true)
+  expect(isReport('my-qwen', text) && isReport('kimi', 'Hi\n\n[OpenRouter model: x/y] cost $0.002')).toBe(true)
+  expect(isReport('Sonnet', '[pi | model: x] is what it said.\nBye')).toBe(false)
+  const shows = async (props: object) => {
+    drawn = false
+    const row = await $.ui.mount({ plugin: 'agentstrip', component: 'UserMessage', requestId: 'm1', surface: 'desktop', props: { origin: { kind: 'peer' }, isExpanded: false, text, ...props } } as never)
     await row.unmount()
-    return { all, isOurs: button !== undefined }
+    return drawn
   }
-  const report = { from: { name: 'Qwen: find it' }, text: '**The word** is PLUM.\nMore.\n\n[pi | model: qwen4-35b]' }
-  expect(await texts(report)).toEqual({ all: 'Qwen: find it | The word is PLUM. | Report', isOurs: true })
-  const noted = { ...report, text: `Note: The server-side auto mode classifier (the safety classifier) was unavailable.\n\n  PLUM\n  \n  [pi | model: qwen4-35b]` }
-  expect((await texts(noted)).all).toBe('Qwen: find it | PLUM | Not reviewed')
-  expect((await texts(report, true)).all).toMatch(/Hide/)
-  expect((await texts({ from: { name: 'Sonnet' }, text: 'Done.' })).isOurs).toBe(false)
-  expect((await texts({ text: report.text })).isOurs).toBe(false)
+  expect(await shows({ from: { name: 'agentstrip:pi' } })).toBe(false)
+  // The full transcript (ctrl+o) still has it.
+  expect(await shows({ from: { name: 'agentstrip:pi' }, isExpanded: true })).toBe(true)
+  expect(await shows({ from: { name: 'Sonnet' }, text: 'Done.' })).toBe(true)
+  expect(await shows({})).toBe(true)
 })

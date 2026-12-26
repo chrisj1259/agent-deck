@@ -13,10 +13,6 @@ export function taskOf(prompt: string) {
   return { options, brief: rest.trim(), model: at < 0 ? '' : options[at]!.split('=')[1] ?? options[at + 1] ?? '' }
 }
 
-/** Which helper wrote a report, from the last line its launcher adds: `[pi | model: x]` or `[OpenRouter model: x] cost $0.01`. */
-export function signedBy(report: string) {
-  const [, seat, model] = /\[(codex|gemini|pi) \| (?:model: ([^|\]\n]+?) ?[|\]])?[^\n]*$/.exec(report.trimEnd()) ?? []
-  if (seat) return { brand: brandOf(seat as Seat), model: model ?? '' }
-  const router = /\[OpenRouter model: ([^\]\n]+)\][^\n]*$/.exec(report.trimEnd())
-  return router ? { brand: BRANDS.openrouter, model: router[1]! } : undefined
-}
+/** Whether a message is a helper's report: by its sender, or by the last line its launcher adds when Claude gave the agent a name. */
+export const isReport = (from: string, text: string) =>
+  Boolean(seatOf(from)) || /\[(?:(?:codex|gemini|pi) \| |OpenRouter model: )[^\n]*$/.test(text.trimEnd())

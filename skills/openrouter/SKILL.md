@@ -29,7 +29,7 @@ If the path above still starts with a `$`, use `<the folder of this SKILL.md>/..
 
 Either way, the model can read only the `--cwd` folder, not its `.env` files, so give it the smallest folder that holds the work. It does not get `AGENTS.md` by itself: name it in the brief if it matters. For an id you do not know, pass a short name such as `grok`: the message lists the real ones.
 
-When it answers, tell the user which model answered and what it cost; both are on the last line.
+When it answers, tell the user what it said, since the chat does not show them the report, which model answered and what it cost; both are on the last line.
 
 The user can turn off training use of what is sent at openrouter.ai/settings/privacy.
 

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
-import { brandOf, type Seat, seatOf, signedBy, taskOf } from './helpers'
+import { brandOf, isReport, type Seat, seatOf, taskOf } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
 import {
@@ -43,6 +43,7 @@ let isFreeing = false
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
 let lastAlert = 'none yet'
+let lastReport = 'none drawn yet'
 // The strip button the person moved to or clicked last.
 let focused: string | undefined
 
@@ -662,7 +663,7 @@ export const register: Register = on => {
       isTextDisplayOnly: true,
       text: [`agentstrip 0.13.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
-        `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
+        `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`, `Last helper report: ${lastReport}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
     }
   })
@@ -982,33 +983,12 @@ export const register: Register = on => {
 
   // ---- The row in the chat ----
 
-  // The app shows a helper's whole report as a card, although Claude tells what matters in it. One line, until it is pressed.
-  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
-    if (e.surface !== 'desktop' || e.props.isExpanded || !e.props.from) return next(e)
-    const by = signedBy(e.props.text)
-    if (!by) return next(e)
-    const id = `report-${e.requestId}`
-    const isOpen = (await read($, openAtom)).includes(id)
-    const { Box, Text, Button, Svg } = $.ui.resolve(e)
-    // Its name is what Claude called the task, or only the agent's type.
-    // In auto mode the text begins with Claude Code's note that no safety review saw it. The line keeps that, in two words.
-    const [, note, answer = ''] = /^(Note: [^\n]*classifier[^\n]*\n)?([\s\S]*)$/.exec(e.props.text) ?? []
-    const name = seatOf(e.props.from.name) ? by.model || BRAND[by.brand] : e.props.from.name
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Button key={id} plain label={`${isOpen ? 'Hide' : 'Show'} the report: ${name}`} onPress={() => toggle($, id)}>
-          <Box flexDirection="row" gap={1} alignItems="center" width="100%">
-            <Svg source={logoOf(by)} alt={by.model || BRAND[by.brand]} width={16} height={16} />
-            <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{name}</Text></Box>
-            <Box flexGrow={1} flexShrink={100} minWidth={0}>
-              <Text size="footnote" dimColor wrap="truncate-end">{isOpen ? '' : firstLine(answer)}</Text>
-            </Box>
-            <Box flexShrink={0}><Text size="footnote" dimColor>{isOpen ? 'Hide' : note ? 'Not reviewed' : 'Report'}</Text></Box>
-          </Box>
-        </Button>
-        {isOpen ? await next(e) : null}
-      </Box>
-    )
+  // Claude reads a helper's report and tells what matters, and the strip keeps the answer, so the chat does not show it too.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    if (e.props.isExpanded || !e.props.from || !isReport(e.props.from.name, e.props.text)) return next(e)
+    lastReport = `hidden (${e.surface})`
+    const { Box } = $.ui.resolve(e)
+    return <Box />
   })
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {

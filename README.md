@@ -73,7 +73,7 @@ For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run is a real subagent of Claude Code, so the app counts it, shows it and can stop it like its own, and it gets its own row in the strip. The other program does the work: no Claude model runs in it, so it costs no Claude tokens beyond the task and the answer. In auto mode Claude Code notes that its safety review did not see such an answer. In the desktop app the report is one line in the chat; press it for the whole of it.
+Each run is a real subagent of Claude Code, so the app counts it, shows it and can stop it like its own, and it gets its own row in the strip. The other program does the work: no Claude model runs in it, so it costs no Claude tokens beyond the task and the answer. In auto mode Claude Code notes that its safety review did not see such an answer. The report itself is not shown in the chat: Claude reads it and tells you what matters, and the strip keeps the start of the answer.
 
 An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
 
