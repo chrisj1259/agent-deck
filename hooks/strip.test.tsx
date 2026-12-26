@@ -1,4 +1,4 @@
-import type { AgentInfo, TurnStepResult } from 'claude-code'
+import type { AgentInfo, On, TurnStepResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -556,6 +556,14 @@ test('a helper agent keeps one row over its rounds: tokens add up, and a Stop fr
   await pane.unmount()
   expect(all).toMatch(/Stopped/)
   expect(all.includes('Failed')).toBe(false)
+  // The chat keeps telling how that round ended, also once a follow-up went well.
+  await ask({ tool_use_id: 't2', resume: { agentId: 'abcdefgh123' } })
+  rounds.push({ ok: true, model: 'qwen4', usage })
+  await clock.advance(3000)
+  const task = { id: 'abcdefgh123', toolUseId: 't1', status: 'completed' }
+  const line = await $.ui.mount({ plugin: 'agentstrip', component: 'UserMessage', requestId: 'm1', surface: 'terminal', props: { origin: { kind: 'task-notification' }, isExpanded: false, text: 'Agent "Word" finished', task } } as never)
+  expect((await line.find({ type: 'Text' }))?.text).toBe('■ Agent "Word" was stopped')
+  await line.unmount()
 })
 
 test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {
@@ -794,7 +802,7 @@ const logos = async ($: Engine, id: string, command: string) => {
   return out
 }
 
-const guestWorld = (on: Parameters<Parameters<typeof test>[1]>[1], folders: string[], meta: (path: string) => unknown) => {
+const guestWorld = (on: On, folders: string[], meta: (path: string) => unknown) => {
   const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const clock = mock.clock(on, { now })

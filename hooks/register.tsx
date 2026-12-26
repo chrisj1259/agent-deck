@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import type { Agent, HandOff, Limits, Spent } from '../types'
+import type { Agent, Ending, HandOff, Limits, Spent } from '../types'
 import { brandOf, CUT, isReport, type Seat, seatOf, taskOf, whyCut } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
@@ -27,6 +27,8 @@ const limitsAtom = atom({ plugin: 'agentstrip', key: 'codexLimits' } as const, N
 const tabAtom = atom({ plugin: 'agentstrip', key: 'tab' } as const, 'agents' as 'agents' | 'handoffs')
 // When the local model was last taken out of memory; -1 while that is going on.
 const freedAtom = atom({ plugin: 'agentstrip', key: 'freed' } as const, 0)
+// Each round of a helper that failed or was stopped, by the call that asked for it.
+const endingsAtom = atom({ plugin: 'agentstrip', key: 'endings' } as const, {} as Record<string, Ending>, { shape: 'endings-1' })
 const noteAtom = atom({ plugin: 'agentstrip', key: 'note' } as const, '')
 
 type $ = EngineInterface
@@ -43,8 +45,6 @@ let isFreeing = false
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
 let lastAlert = 'none yet'
-// How each round of a helper ended, by the call that asked for it.
-const endings = new Map<string, Agent>()
 let lastReport = 'none drawn yet'
 // The strip button the person moved to or clicked last.
 let focused: string | undefined
@@ -383,6 +383,17 @@ async function measure($: $, now: number) {
   await update($, limitsAtom, () => limits)
 }
 
+/** Keeps how a helper's round went wrong, with the conversation: a follow-up starts its row anew, and a resumed session has no rows. */
+async function keepEndings($: $) {
+  const kept = await read($, endingsAtom)
+  // A run that a command started goes by that command's id, and the chat's line on it is the command's.
+  const news = (await read($, agentsAtom)).filter(a =>
+    a.rounds !== undefined && (a.status === 'failed' || a.status === 'stopped') && !a.id.startsWith(a.toolUseIds[0]!) && !(a.toolUseIds.at(-1)! in kept))
+  if (news.length === 0) return
+  const ended = Object.fromEntries(news.map(({ toolUseIds, name, status, step }) => [toolUseIds.at(-1)!, { name, status, step }]))
+  await update($, endingsAtom, old => ({ ...old, ...ended }), { lasts: 'transcript' })
+}
+
 async function tick($: $, count: number) {
   if (isPolling) return
   isPolling = true
@@ -393,6 +404,7 @@ async function tick($: $, count: number) {
       await pollAgents($, now)
       if (count % 2 === 0) await pollGuests($, now)
     }
+    await keepEndings($)
     // Reading the list takes 40 ms on a Mac and 700 ms on Windows, so it starts with the first command, and rests on Windows after an idle hour.
     const isDue = isWindows($) ? count % 5 === 0 && (now - (calls.at(-1)?.start ?? 0) < 3_600_000 || (await read($, agentsAtom)).some(a => a.pid && isLive(a))) : count % 2 === 0
     if (calls.length > 0 && isDue) await pollStrays($, now)
@@ -665,7 +677,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`agentstrip 0.13.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.13.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`, `Last helper report: ${lastReport}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -991,11 +1003,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const { task } = e.props
     if (e.surface === 'terminal' && task?.toolUseId && task.status === 'completed') {
-      const a = (await read($, agentsAtom)).find(a => a.id === task.id && a.rounds !== undefined)
-      // A follow-up starts the row anew, and the chat's older line must keep saying how its own round ended.
-      if (a && !isLive(a) && a.toolUseIds.at(-1) === task.toolUseId) endings.set(task.toolUseId, a)
-      const ended = endings.get(task.toolUseId)
-      if (ended && ended.status !== 'done') return drawEnding($.ui.resolve(e), ended, task.durationMs === undefined ? '' : duration(task.durationMs))
+      // Older rounds and a resumed session are no longer in the list, so this has them all.
+      const a = (await read($, endingsAtom))[task.toolUseId]
+      if (a) return drawEnding($.ui.resolve(e), a, task.durationMs === undefined ? '' : duration(task.durationMs))
     }
     if (e.props.isExpanded || !e.props.from || !isReport(e.props.from.name, e.props.text)) return next(e)
     lastReport = `hidden (${e.surface})`

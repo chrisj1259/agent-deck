@@ -1,6 +1,6 @@
 import type { Elements } from 'claude-code'
 
-import type { Agent, HandOff, Limits, Move } from '../types'
+import type { Agent, Ending, HandOff, Limits, Move } from '../types'
 import {
   askedLine, duration, flow, grouped, handOffTotal, isClaudes, isLive, isQuiet, isRelay, lineOf, modelName, movedLine, price, sizeOf, timeOf, usageOf, whenOf, whoOf,
 } from './logic'
@@ -35,7 +35,7 @@ const SIGN = { running: '●', waiting: '○', quiet: '◐', done: '✓', failed
 const BAR = 20
 
 /** The chat's line for a helper that failed or was stopped: the engine only knows that its turn ended, and says "finished". */
-export const drawEnding = ({ Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>, a: Agent, took: string) => (
+export const drawEnding = ({ Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>, a: Ending, took: string) => (
   <Box marginTop={1}>
     <Text>
       <Text {...(a.status === 'failed' ? { color: 'error' } as const : { dimColor: true })}>{SIGN[a.status]}</Text>

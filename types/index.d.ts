@@ -51,6 +51,9 @@ export type Move = { agentId: string; from: string; to: string; saved: number | 
 /** What Usage still needs of a row once it has left the list. */
 export type Spent = Pick<Agent, 'id' | 'brand' | 'rounds' | 'pid' | 'tokens' | 'input' | 'cost'>
 
+/** How one round of a helper ended, for the chat's line on it. */
+export type Ending = Pick<Agent, 'name' | 'status' | 'step'>
+
 /** Codex's plan limits, as its own log last reported them. */
 export type Limits = { at: string; meters: { name: string; percent: number; resetsAt: string }[] }
 
@@ -63,6 +66,7 @@ declare module 'claude-code' {
       isClosed: boolean
       gone: Shaped<Spent[]>
       codexLimits: Shaped<Limits>
+      endings: Shaped<Record<string, Ending>>
       note: string
       freed: number
       tab: 'agents' | 'handoffs'

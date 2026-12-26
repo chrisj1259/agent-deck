@@ -191,6 +191,7 @@ The strip makes no network calls of its own and sends nothing anywhere. On your 
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
 - lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - remembers the last 200 commands Claude ran, in memory and for this session only, to tell which one started an agent;
+- keeps in the conversation's own transcript file how a helper failed or was stopped, so that the chat still says so after a resume;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
 
 The strip's mod answers for its own four agent types: it hands the task to a launcher below and gives back what that prints. The task passes through `~/.agentstrip/briefs`, where the launcher removes it once it has its copy. Starting one asks what Claude Code asks for any subagent, not for a command; a deny rule for the launcher's command still holds, and outside auto mode one that may write or use the network needs a rule that allows that command.
