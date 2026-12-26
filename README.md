@@ -30,7 +30,7 @@ This project was called Agent Deck before 0.11.0. If you used it then, install i
 
 - **Live rows.** Each agent's real model, current step and time. An agent's own helpers sit under it.
 - **Stop** on every agent that runs in the background.
-- **Results.** Open a finished agent for its answer and tokens, a Claude agent also for its cost and transcript, and an OpenRouter run for its cost. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
+- **Results.** Open a finished agent for its answer and tokens, a Claude agent also for its cost and transcript, and an OpenRouter run for its cost. For the others the strip shows how the answer begins; the whole of it is in the run's folder.
 - **Usage** for this session's agents, added up per provider.
 - **Real subagents.** Codex, Gemini, OpenRouter and local models run as Claude Code's own subagents (`agentstrip:codex`, `gemini`, `openrouter` and `pi`), and a follow-up goes on in the same one.
 - **Two skills.** `delegate` helps your main agent use Codex, Gemini, Claude and a model on your own Mac well. `openrouter` hands small jobs to any model on OpenRouter.
