@@ -142,6 +142,33 @@ def main():
         check(2, "text in it", "codex", text=" ")
         check(1, "You are a helper yourself", "codex", AGENTSTRIP_GUEST="1")
         check(1, "longer than 1 seconds", "codex", "--timeout", 1, text="SLOW")
+        # No files: an empty folder, and nothing later can loosen it.
+        for seat in ("codex", "gemini", "claude"):
+            told, run = check(0, "", seat, "--no-files")
+            empty = run / "empty"
+            assert Path(told["cwd"]) == empty and not list(empty.iterdir())
+            assert last(run)["no_files"] is True and last(run)["read"] == [empty.as_posix()]
+            for told in (told, check(0, "", seat, "--run-dir", run)[0], check(0, "", seat, "--run-dir", run, "--no-files")[0]):
+                assert Path(told["cwd"]) == empty
+                if seat == "codex":
+                    off = {told["args"][i + 1] for i, x in enumerate(told["args"]) if x == "--disable"}
+                    assert {"shell_tool", "view_image", "image_generation"} <= off, off
+                    assert {'shell_environment_policy.inherit="none"', 'web_search="live"', 'sandbox_mode="read-only"'} <= set(told["args"])
+                    assert 'shell_environment_policy.inherit="core"' not in told["args"]
+                else:
+                    assert not any(project.as_posix() in rule for rule in told["allow"]), told["allow"]
+            for flag in (["--read", home / "apart"], ["--write", "auto"], ["--network"]):
+                check(2, "--no-files cannot go with", seat, "--no-files", *flag)
+                check(2, "--network is only" if flag == ["--network"] else "stays so", seat, "--run-dir", run, *flag)
+            check(2, "--no-files cannot go with", seat, "--no-files", "--cwd", project)
+        told, run = check(0, "", "codex")
+        assert 'shell_environment_policy.inherit="core"' in told["args"] and "shell_tool" not in told["args"]
+        check(2, "started with files", "codex", "--run-dir", run, "--no-files")
+        old = last(run)
+        del old["no_files"]  # As saved before there was such a mode.
+        (run / "meta.json").write_text(json.dumps(old))
+        check(0, "", "codex", "--run-dir", run)
+        check(2, "started with files", "codex", "--run-dir", run, "--no-files")
         (home / f"bin/agy{EXE}").unlink()
         check(6, "agy is not installed", "gemini")
 

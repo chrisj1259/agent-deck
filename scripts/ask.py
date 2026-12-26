@@ -3,10 +3,14 @@
 
   python3 ask.py codex|gemini|claude --brief FILE [--cwd DIR] [--read DIR] [--write DIR|auto]
   python3 ask.py <the same one> --brief FILE --run-dir DIR      the next round of that conversation
+  python3 ask.py codex|gemini|claude --brief FILE --no-files    a question that needs no files
 
 Without --write the helper cannot change files. With it, it writes only in that folder (Codex also in the
 system's temporary folders), which must be outside the project; `auto` makes one in ~/.agentstrip/out. Connectors, MCP servers and the user's own hooks and rules are off,
 except that Antigravity has no switch for the hooks of its plugins.
+
+With --no-files the helper starts in an empty folder, its only one to read, and Codex also gets no tool that reads files
+and none of the environment. The conversation stays that way.
 
 Exit codes: 0 answered, 1 failed, 2 wrong use, 6 the program is missing.
 Each conversation keeps its briefs, events and answers in ~/.agentstrip/runs, in the shape agentstrip reads.
@@ -29,6 +33,8 @@ WINDOWS = os.name == "nt"
 GUEST = "AGENTSTRIP_GUEST"
 PROGRAMS = {"codex": "codex", "gemini": "agy", "claude": "claude"}
 CODEX_OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use")
+# Codex tools that open local files, off with --no-files.
+CODEX_FILE_TOOLS = ("shell_tool", "view_image", "image_generation")
 
 
 class Failed(Exception):
@@ -204,16 +210,18 @@ def codex(a, meta, run_dir, n, cwd):
     saved, text = codex_settings(), json.dumps  # A JSON string is a TOML string too.
     meta["model"] = meta["model"] or saved.get("model")
     effort, sandbox = a.effort or saved.get("model_reasoning_effort"), "workspace-write" if a.write else "read-only"
+    blind = meta.get("no_files")
     cmd = [*program("codex"), "exec", *(["resume", meta["session"]] if meta["session"] else ["-C", cwd]),
            "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-o", str(run_dir / f"r{n}-answer.md")]
     # `resume` has no -s, and would fall back to another sandbox.
-    for value in (f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', 'shell_environment_policy.inherit="core"',
+    for value in (f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
+                  *(['web_search="live"'] if blind else []),
                   f'shell_environment_policy.set={{{GUEST}="1"}}', "sandbox_workspace_write.writable_roots=[]",
                   f"sandbox_workspace_write.network_access={text(a.network)}",
                   *([f"service_tier={text(saved['service_tier'])}"] if saved.get("service_tier") else []),
                   *([f"windows.sandbox={text(saved['windows'])}"] if WINDOWS and saved.get("windows") else [])):
         cmd += ["-c", value]
-    for feature in CODEX_OFF:
+    for feature in (*CODEX_OFF, *(CODEX_FILE_TOOLS if blind else ())):
         cmd += ["--disable", feature]
     return cmd + (["-m", meta["model"]] if meta["model"] else []) + (["--effort", effort] if effort else []) + ["-"]
 
@@ -357,6 +365,7 @@ def main():
     ap.add_argument("--cwd", type=Path, help="the project folder it reads")
     ap.add_argument("--read", action="append", default=[], type=Path, help="one more folder it may read")
     ap.add_argument("--write", metavar="DIR", help="let it write, only in this folder outside the project; `auto` makes one")
+    ap.add_argument("--no-files", action="store_true", help="a question that needs no files: it starts in an empty folder")
     ap.add_argument("--network", action="store_true", help="codex with --write only: let its commands use the network")
     ap.add_argument("--model")
     ap.add_argument("--effort")
@@ -365,6 +374,8 @@ def main():
     refuse_guest()
     if not a.brief.is_file() or not a.brief.read_text(encoding="utf-8", errors="replace").strip():
         ap.error("--brief must be a file with text in it")
+    if a.no_files and (a.cwd or a.read or a.write or a.network):
+        ap.error("--no-files cannot go with --cwd, --read, --write or --network")
     if a.network and not (a.write and a.seat == "codex"):
         ap.error("--network is only for codex with --write")
     if a.run_dir and a.cwd:
@@ -382,12 +393,19 @@ def main():
                 ap.error(f"that conversation is with {meta['seat']}" if meta["seat"] != a.seat else "that conversation never got going; start a new one")
         except (OSError, ValueError, KeyError, TypeError):
             ap.error(f"{run_dir} holds no conversation of this launcher")
+        if meta.get("no_files") and (a.read or a.write):  # --network needs --write.
+            ap.error("that conversation is --no-files and stays so; start a new one for --read, --write or --network")
+        if a.no_files and not meta.get("no_files"):
+            ap.error("that conversation was started with files; start a new one for --no-files")
         meta["model"] = a.model or meta["model"]
     else:
-        cwd = plain(a.cwd or Path.cwd())
-        meta = {"seat": a.seat, "cwd": cwd, "read": [cwd], "wrote": [], "session": None, "model": a.model, "rounds": []}
         run_dir = HOME.joinpath("runs", *new_name(a.seat, a.brief))
         run_dir.mkdir(parents=True)
+        if a.no_files:
+            (run_dir / "empty").mkdir()
+        cwd = plain(run_dir / "empty" if a.no_files else a.cwd or Path.cwd())
+        meta = {"seat": a.seat, "cwd": cwd, "read": [cwd], "wrote": [], "session": None, "model": a.model, "rounds": [],
+                "no_files": a.no_files}
         write_meta(run_dir, meta)
     meta["read"] = list(dict.fromkeys([*meta["read"], *map(plain, a.read)]))
 
