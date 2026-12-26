@@ -39,6 +39,10 @@ PROGRAMS = {"codex": "codex", "gemini": "agy", "claude": "claude", "pi": "pi"}
 CODEX_OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use")
 # Codex tools that open local files, off with --no-files.
 CODEX_FILE_TOOLS = ("shell_tool", "view_image", "image_generation")
+# Codex's `:minimal` alone is too little for git, Python and Node.
+SYSTEM = ("/System", "/Library", "/Applications", "/opt", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/db", "/private/var/select")
+# In the home folder, and readable to Codex so that it can build and test.
+HOME_TOOLS = (".nvm", ".pyenv", ".rustup", ".cargo/bin", ".cargo/registry", ".volta", ".bun", ".local/bin", "Library/Python")
 
 
 class Failed(Exception):
@@ -224,6 +228,26 @@ def codex_settings():
     return {**dict(re.findall(value, top, re.M)), "windows": dict(re.findall(value, windows, re.M)).get("sandbox")}
 
 
+def codex_fence(a, meta, cwd):
+    """What Codex's commands may touch: the system, the tools and the given folders. All else is closed.
+
+    A `deny` on the home folder would be shorter, but it also hides the way to a worktree's project, and git stops there."""
+    text, home = lambda value: json.dumps(value, ensure_ascii=False), Path.home()  # TOML has no surrogate pairs.
+    rules = {":minimal": "read", **{d: "read" for d in SYSTEM}}
+    rules.update({plain(home / d): "read" for d in HOME_TOOLS if (home / d).is_dir()})
+    for d in dict.fromkeys([*meta["read"], cwd]):
+        rules[d] = "read"
+        if (Path(d) / ".git").is_file():  # A worktree keeps its history in the main project.
+            found = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+            if not found.returncode:
+                rules[plain(found.stdout.strip())] = "read"
+    if a.write:
+        # What is in .git, .codex and .agents can start programs later, outside the sandbox.
+        rules.update({":tmpdir": "write", ":slash_tmp": "write", cwd: "write", **{f"{cwd}/{d}": "read" for d in (".git", ".codex", ".agents")}})
+    return ('default_permissions="fence"', f"permissions.fence.network.enabled={text(a.network)}",
+            "permissions.fence.filesystem={" + ",".join(f"{text(k)}={text(v)}" for k, v in rules.items()) + "}")
+
+
 def codex(a, meta, run_dir, n, cwd):
     for folder in {Path(cwd), Path(meta["cwd"])}:
         for d in (folder, *folder.parents):
@@ -236,12 +260,15 @@ def codex(a, meta, run_dir, n, cwd):
     cmd = [*program("codex"), "exec", *(["resume", meta["session"]] if meta["session"] else ["-C", cwd]),
            "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-o", str(run_dir / f"r{n}-answer.md")]
     # `resume` has no -s, and would fall back to another sandbox.
+    # shortcut: on Windows Codex can still read every file, until the fence is tested there.
+    limits = (f"sandbox_mode={text(sandbox)}", "sandbox_workspace_write.writable_roots=[]",
+              f"sandbox_workspace_write.network_access={text(a.network)}") if WINDOWS else codex_fence(a, meta, cwd)
     # Newer models get `spawn_agent` despite `--disable multi_agent`. A conversation that began with it still lists it
     # after this, but the call is refused.
-    for value in ("agents.enabled=false", f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
+    for value in ("agents.enabled=false", *limits, 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
                   *(['web_search="live"'] if blind else []),
-                  f'shell_environment_policy.set={{{GUEST}="1"}}', "sandbox_workspace_write.writable_roots=[]",
-                  f"sandbox_workspace_write.network_access={text(a.network)}",
+                  # Git stops at a ~/.gitconfig that it may not read.
+                  f'shell_environment_policy.set={{{GUEST}="1"{"" if WINDOWS else ",GIT_CONFIG_GLOBAL=" + text(os.devnull)}}}',
                   *([f"service_tier={text(saved['service_tier'])}"] if saved.get("service_tier") else []),
                   *([f"windows.sandbox={text(saved['windows'])}"] if WINDOWS and saved.get("windows") else [])):
         cmd += ["-c", value]

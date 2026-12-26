@@ -284,8 +284,10 @@ async function* helperStep($: $, e: TurnStepInput, agentId: string, seat: Seat):
   const text = known ?? (await runHelper($, agentId, seat))
   answers.set(agentId, { turnId: e.turnId, text })
   const base = { turnId: e.turnId, index: e.index, usage: null }
-  // In auto mode only this tool delivers a report; elsewhere it does not exist. If the guess is wrong, the engine asks for one more step.
-  if ((known === undefined) === Boolean(asked.get(agentId)?.isAuto)) {
+  // In auto mode only this tool delivers a report, unless the person's settings turned it off; elsewhere it does not exist.
+  // If the guess is wrong, the engine asks for one more step.
+  const isOff = /^(1|true|yes|on)$/i.test((await $.env.get('CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK').catch(() => '')) ?? '')
+  if ((known === undefined) === (!isOff && Boolean(asked.get(agentId)?.isAuto))) {
     const [name, input] = ['SubagentHandback', { message: text }]
     yield { kind: 'tool', index: 0, id: `toolu_${e.turnId.replace(/-/g, '')}`, name }
     yield { kind: 'input', index: 0, json: JSON.stringify(input) }
