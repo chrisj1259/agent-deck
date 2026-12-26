@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
-import { brandOf, isReport, type Seat, seatOf, taskOf, whyCut } from './helpers'
+import { brandOf, CUT, isReport, type Seat, seatOf, taskOf, whyCut } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
 import {
@@ -274,7 +274,7 @@ async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
     // A round the launcher did not record is one the poll cannot end.
     const now = await $.clock.now().catch(() => 0)
     const kept = code !== 0 && row?.runDir ? await readMeta($, row.runDir) : undefined
-    if (code !== 0 && row) await patch($, agentId, a => ((a.runDir && (kept?.rounds.length ?? 1) > (a.rounds ?? 0)) || !isLive(a) ? {} : { status: 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
+    if (code !== 0 && row) await patch($, agentId, a => ((a.runDir && (kept?.rounds.length ?? 1) > (a.rounds ?? 0)) || !isLive(a) ? {} : { status: out === CUT ? 'stopped' : 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
   }
 }
 

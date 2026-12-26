@@ -17,5 +17,6 @@ export function taskOf(prompt: string) {
 export const isReport = (from: string, text: string) =>
   Boolean(seatOf(from)) || /\[(?:(?:codex|gemini|pi) \| |OpenRouter model: )[^\n]*$/.test(text.trimEnd())
 
+export const CUT = 'It was stopped.'
 /** Why the launcher's command broke off. A stop from Claude Code's own list ends it under us, and Claude would read that as a start that failed. */
-export const whyCut = (err: unknown) => (/ aborted\b/.test(String(err)) ? 'It was stopped.' : `It could not be started: ${err}`)
+export const whyCut = (err: unknown) => (/ aborted\b/.test(String(err)) ? CUT : `It could not be started: ${err}`)
