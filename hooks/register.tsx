@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
 import { GLYPH, ICON, LOGO } from './icons'
+import { logoOf } from './makers'
 import {
   askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
   memoryOf, stepOf, timeOf, trim, usageOf, whenOf, whoOf,
@@ -100,9 +101,9 @@ async function add($: $, agent: Agent) {
 const firstLine = (text: string) =>
   (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
 
-// ---- Codex, Gemini and local runs, read from the run folder that scripts/ask.py or scripts/local.py writes ----
+// ---- Codex, Gemini, local and OpenRouter runs, read from the run folder that scripts/ask.py, local.py or openrouter.py writes ----
 
-type Meta = { model?: string | null; rounds: { ok?: boolean; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
+type Meta = { model?: string | null; rounds: { ok?: boolean; cost?: number | null; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
 const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
   try {
     const meta = JSON.parse(await $.fs.read(`${dir}/meta.json`)) as Meta
@@ -112,15 +113,22 @@ const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
   }
 }
 
-async function findRun($: $, a: Agent, taken: Set<string>) {
+async function findRun($: $, a: Agent, taken: Set<string>, list: readonly Agent[]) {
   const home = homeOf($.plugin.root)
   if (!home) return undefined
   const root = `${home}/.agentstrip/runs/${stamp(a.start).day}`
-  return (await $.fs.list(root).catch(() => []))
+  const dirs = (await $.fs.list(root).catch(() => []))
     .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
     .map(r => `${root}/${r.name}`)
     .sort()
-    .find(dir => !taken.has(dir))
+    .filter(dir => !taken.has(dir))
+  if (a.brand !== 'openrouter' || !a.model) return dirs[0]
+  // One brief sent to two models at once gives folders alike but for the model, and the wrong one draws the wrong logo.
+  const models = await Promise.all(dirs.map(async dir => (await readMeta($, dir))?.model))
+  const mine = models.indexOf(a.model)
+  if (mine >= 0) return dirs[mine]
+  const others = list.filter(o => o.id !== a.id && o.brand === 'openrouter' && !o.runDir && isLive(o)).map(o => o.model)
+  return dirs.find((_, i) => !others.includes(models[i] ?? ''))
 }
 
 const isWindows = ($: $) => /^[A-Za-z]:/.test($.plugin.root)
@@ -177,7 +185,7 @@ async function pollGuests($: $, now: number) {
   const list = await read($, agentsAtom)
   const taken = new Set(list.flatMap(a => a.runDir ?? []))
   for (const a of list.filter(g => g.rounds !== undefined && isLive(g))) {
-    const runDir = a.runDir ?? (await findRun($, a, taken))
+    const runDir = a.runDir ?? (await findRun($, a, taken, list))
     if (runDir) taken.add(runDir)
     const meta = runDir ? await readMeta($, runDir) : undefined
     if (!runDir || !meta) {
@@ -203,7 +211,8 @@ async function pollGuests($: $, now: number) {
     const spent = Number(use?.output_tokens) || 0
     // Codex counts reused text inside its input. Gemini reports it apart, so there is nothing to take off.
     const input = Math.max(0, (Number(use?.input_tokens) || 0) - (Number(use?.cached_input_tokens) || 0))
-    await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input }))
+    const cost = typeof round?.cost === 'number' ? { cost: round.cost } : {}
+    await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input, ...cost }))
     announce($, [{ ...a, status }])
   }
 }
@@ -502,8 +511,8 @@ export const register: Register = on => {
         ...(e.agentId ? { parentId: e.agentId } : {}),
         brand: guest.brand,
         // Claude's own words for the command tell two Codex rows apart; one command with two guests has only one.
-        name: (guests.length === 1 && description) || (guest.brand === 'local' ? 'Local task' : `${BRAND[guest.brand]} second opinion`),
-        model: '',
+        name: (guests.length === 1 && description) || (guest.brand === 'local' || guest.brand === 'openrouter' ? `${BRAND[guest.brand]} task` : `${BRAND[guest.brand]} second opinion`),
+        model: guest.model,
         isBackground: true,
         status: 'running',
         step: 'Working',
@@ -547,7 +556,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`agentstrip 0.11.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.12.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
@@ -636,7 +645,7 @@ export const register: Register = on => {
               <Button key={`open-${a.id}`} plain label={`${a.name}, ${who}, details`} onPress={() => toggle($, a.id)}>
                 <Box flexDirection="row" gap="xs" alignItems="center" width="100%" minHeight={depth ? 1.8 : 2.2}
                   paddingLeft={left} paddingRight={canStop ? 5.6 : SIDE} paddingY={live ? (depth ? 0.6 : 0.8) : 0}>
-                  {Svg && <Svg source={LOGO[a.brand]} alt={BRAND[a.brand]} width={16} height={16} />}
+                  {Svg && <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : BRAND[a.brand]} width={16} height={16} />}
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
                     <Box flexDirection="row" gap={0.6} alignItems="center" minWidth={0}>
                       <Box flexShrink={1} minWidth={0}>
@@ -701,7 +710,7 @@ export const register: Register = on => {
             const tone = isQuiet(list, a, now) ? 'warning' : a.status === 'failed' ? 'error' : undefined
             return (
               <Box key={`glance-${a.id}`} flexDirection="row" gap="xs" alignItems="center" width="100%" height={Svg ? 1.6 : 1} paddingLeft={depth * STEP}>
-                {Svg && <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />}
+                {Svg && <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : a.brand} width={16} height={16} />}
                 <Box flexGrow={1} flexShrink={1} minWidth={0}><Text wrap="truncate-end" {...(isLive(a) ? {} : { dimColor: true })}>{a.name}</Text></Box>
                 <Box flexShrink={0}>
                   <Text size="footnote" tabular {...(tone ? { color: tone } : { dimColor: true })}>
@@ -890,7 +899,7 @@ export const register: Register = on => {
             <Button key={`chat-${a.id}`} plain label={`${a.name}, ${timeOf(list, a, now)}`}
               onPress={() => (isClaudes(a) ? view($, a.id) : showInStrip($, a.id))}>
               <Box flexDirection="row" gap={1} alignItems="center" width="100%">
-                <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />
+                <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : a.brand} width={16} height={16} />
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>
                 <Box flexGrow={1} flexShrink={100} minWidth={0}>
                   <Text size="footnote" dimColor wrap="truncate-end">

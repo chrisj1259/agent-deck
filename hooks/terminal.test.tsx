@@ -51,6 +51,16 @@ const LOCAL = [
   local('ended', { status: 'stopped', step: 'Thinking', end: 9 }),
 ]
 
+test('an OpenRouter run goes by its model, and by name before there is one', async ($, on) => {
+  const routed = (id: string, model: string) => agent(id, { brand: 'openrouter', model, rounds: 0, seen: 200_000 })
+  seed(on, { agents: { shape: 'agents-2', value: [routed('auto', ''), routed('grok', 'x-ai/grok-4')] }, now: 200_000 })
+  const pane = await open($, 'dock')
+  const line = async (id: string) => (await pane.find({ type: 'Button', key: `open-${id}` }))?.text
+  expect(await line('auto')).toBe('● auto  OpenRouter · Running a command')
+  expect(await line('grok')).toBe('● grok  x-ai/grok-4 · Running a command')
+  await pane.unmount()
+})
+
 test('a local run goes by its model in every state', async ($, on) => {
   seed(on, { agents: { shape: 'agents-2', value: LOCAL }, now: 200_000, open: ['good'] })
   const pane = await open($, 'dock')

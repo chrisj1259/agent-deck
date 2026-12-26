@@ -267,25 +267,30 @@ def free(wanted):
     raise Failed(f"{model} is still in memory. It may be finishing an answer")
 
 
-def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
+def run_codex(codex, run_dir, cwd, url, key, model, context, timeout, provider=("local", "Local", KEY_ENV),
+              sandbox=("-s", "read-only"), values=(), off=(), env=None, own_home=False):
+    """openrouter.py shares this. It brings its own provider, sandbox, settings and environment, and hides HOME."""
     text = json.dumps  # A JSON string is a TOML string too.
-    provider = f'{{name="Local",base_url={text(url)},wire_api="responses"' + (f',env_key="{KEY_ENV}"' if key else "") + "}"
+    name, label, key_env = provider
+    table = f'{{name="{label}",base_url={text(url)},wire_api="responses"' + (f',env_key="{key_env}"' if key else "") + "}"
     cmd = [codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-           "-s", "read-only", "-C", str(cwd), "--web-search", "disabled", "-m", model, "-o", str(run_dir / "r1-answer.md")]
+           *sandbox, "-C", str(cwd), "--web-search", "disabled", "-m", model, "-o", str(run_dir / "r1-answer.md")]
     # `agents.enabled`: models in Codex's own list get `spawn_agent` despite `--disable multi_agent`.
     for value in ("agents.enabled=false", 'approval_policy="never"', "analytics.enabled=false", "check_for_update_on_startup=false",
-                  'shell_environment_policy.inherit="core"', 'model_provider="local"', f"model_providers.local={provider}",
-                  *([f"model_context_window={int(context)}"] if context else [])):
+                  'shell_environment_policy.inherit="core"', f'model_provider="{name}"', f"model_providers.{name}={table}",
+                  *([f"model_context_window={int(context)}"] if context else []), *values):
         cmd += ["-c", value]
-    for feature in OFF:
+    for feature in (*OFF, *off):
         cmd += ["--disable", feature]
-    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    if env is None:  # A local server is never reached through a proxy.
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     if key:
-        env[KEY_ENV] = key
+        env = {**env, key_env: key}
     # An empty Codex home: no sign-in, no saved settings, and its own logs go when the run ends.
     home = tempfile.mkdtemp(prefix="agentstrip-")
     try:
-        return watch(cmd + ["-"], cwd, {**env, "CODEX_HOME": home}, run_dir, timeout)
+        env = {**env, "CODEX_HOME": home, **({"HOME": home} if own_home else {})}
+        return watch(cmd + ["-"], cwd, env, run_dir, timeout)
     finally:
         shutil.rmtree(home, ignore_errors=True)
 

@@ -3,6 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
+import { LOGO } from './icons'
+import { logoOf, MAKER } from './makers'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
@@ -608,6 +610,10 @@ test('a run that has its own row gets no second one', () => {
   // A follow-up that names no seat, in the folder of a round that ended before it.
   expect(at([{ rounds: 0, runDir: '/h/.agentstrip/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
   expect(at([{ id: 'relay' }], undefined, { agentId: 'relay' })).toBe(0)
+  const routed = '/x/codex exec -c model_provider="openrouter" -o /h/.agentstrip/runs/1/r1.md'
+  expect(at([], routed)).toBe(1)
+  expect(at([{ brand: 'openrouter', rounds: 0, runDir: '/h/.agentstrip/runs/1' }], routed)).toBe(0)
+  expect(at([{ brand: 'openrouter', rounds: 0 }], routed)).toBe(0)
   expect(at([{ id: 'helper', brand: 'claude' }], '/x/claude -p hi', { agentId: 'helper' })).toBe(1)
 })
 
@@ -650,4 +656,123 @@ test('a found agent gets a row with no transcript, ends with its process, and St
   isUp = false
   await clock.advance(6000)
   expect((await text()).includes('Stopped')).toBe(true)
+})
+
+test('a row draws its model\'s maker, else its brand', () => {
+  const of = (model: string, brand: Agent['brand'] = 'openrouter') => logoOf({ brand, model })
+  const is = (model: string, logo: string | undefined) => expect(`${model}: ${of(model) === logo}`).toBe(`${model}: true`)
+  is('x-ai/grok-4', MAKER['x-ai'])
+  is('deepseek/deepseek-r1-distill-qwen', MAKER.deepseek)
+  is('~anthropic/claude-sonnet-latest', LOGO.claude)
+  is('Qwen/Qwen3-Coder:free', MAKER.qwen)
+  is('z-ai/glm-5@preset/fast', MAKER['z-ai'])
+  is('openai/gpt-oss-120b', LOGO.codex)
+  is('google/gemini-4-argon', MAKER['google-gemini'])
+  is('~google/gemini-pro-latest', MAKER['google-gemini'])
+  is('google/gemma-4-31b-it:free', MAKER['google-gemma'])
+  is('google/lyria-4', MAKER.google)
+  is('amazon/nova-2-lite-v1', MAKER['amazon-nova'])
+  is('amazon/ergo-1.0', MAKER.amazon)
+  is('meta-llama/llama-4', MAKER.meta)
+  for (const id of ['', 'openrouter/auto', 'nobody/model', 'constructor/x', '__proto__/x', 'qwen', '@preset/mine']) is(id, LOGO.openrouter)
+  expect(of('x-ai/grok-4', 'claude')).toBe(MAKER['x-ai'])
+  expect(of('claude-sonnet-5-6', 'claude')).toBe(LOGO.claude)
+  expect(of('nobody/model', 'claude')).toBe(LOGO.claude)
+  expect(of('qwen/qwen3', 'local')).toBe(LOGO.local)
+  expect(of('x-ai/grok-4', 'codex')).toBe(LOGO.codex)
+})
+
+test('an openrouter.py command names its model, and a Codex pointed at OpenRouter is not Codex', () => {
+  const found = guestsOf('python3 "/x/scripts/openrouter.py" --brief "/t/My Plan.md" --cwd /p --model "x-ai/grok-4:free"')
+  expect(found.map(g => `${g.brand}|${g.brief}|${g.model}`).join()).toBe('openrouter|my-plan|x-ai/grok-4:free')
+  expect(guestsOf('python3 openrouter.py --model=$M --brief b.md')[0]?.model).toBe('')
+  // A model's name is not an ask.py seat.
+  expect(guestsOf('python3 ask.py gemini --brief a.md; python3 openrouter.py --model openai/gpt-codex --brief b.md').map(g => g.brand).join()).toBe('antigravity,openrouter')
+  expect(agentOf('/x/codex exec -c model_provider="openrouter" -m x-ai/grok-4')).toEqual({ brand: 'openrouter', model: 'x-ai/grok-4' })
+  expect(agentOf('/x/codex exec -c model_provider=openrouter')?.brand).toBe('openrouter')
+  const a = agent('o', { brand: 'openrouter', rounds: 0, model: '', brief: 'b', start: new Date(2026, 11, 23, 11, 3, 24).getTime() })
+  expect(isRunOf('110325-openrouter-b-5079', a)).toBe(true)
+  expect(`${whoOf(a)} ${whoOf({ ...a, model: 'x-ai/grok-4' })}`).toBe('OpenRouter x-ai/grok-4')
+  expect(askedLine(a)).toBe('Claude asked it on OpenRouter.')
+})
+
+// The desktop's three places that draw a row, as the logo and words each gives it.
+const logos = async ($: Engine, id: string, command: string) => {
+  const props = { pane: paneProps, glance: { ...paneProps, placement: 'widget', anchoredEdges: [] } }
+  const out: { source: unknown; alt: unknown }[] = []
+  for (const p of [props.pane, props.glance]) {
+    const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: p as never, surface: 'desktop' })
+    // The fold arrows are Svgs with no words.
+    const svg = (await pane.findAll({ type: 'Svg' })).find(s => s.props.alt !== '')
+    out.push({ source: svg?.props.source, alt: svg?.props.alt })
+    await pane.unmount()
+  }
+  const row = await $.ui.mount({
+    plugin: 'agentstrip', component: 'ToolUse', requestId: id, surface: 'desktop',
+    props: { tool_use_id: id, tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  const svg = await row.find({ type: 'Svg' })
+  out.push({ source: svg?.props.source, alt: svg?.props.alt })
+  await row.unmount()
+  return out
+}
+
+const guestWorld = (on: Parameters<Parameters<typeof test>[1]>[1], folders: string[], meta: (path: string) => unknown) => {
+  const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('fs.list', (_, e) => ({
+    value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? folders.map(name => ({ name, kind: 'dir', size: 0, mtimeMs: now })) : [],
+  }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: now } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 codex exec', stderr: '' } }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? JSON.stringify(meta(e.path)) : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'All good' : '' }))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  return clock
+}
+
+test('an OpenRouter run changes its icon once the model is known, and ends with its cost', async ($, on) => {
+  let model = 'openrouter/auto'
+  let rounds: unknown[] = []
+  const clock = guestWorld(on, ['110324-openrouter-b-12ab'], () => ({ model, rounds }))
+  await $.session.start(START)
+  const command = 'python3 "/x/scripts/openrouter.py" --brief /tmp/b.md --cwd /p --model openrouter/auto'
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'o1', command, input: { command } } as never)
+  const drawn = async (logo: string, alt: string) => {
+    for (const got of await logos($, 'o1', command)) expect(`${got.alt} ${got.source === logo}`).toBe(`${alt} true`)
+  }
+  await drawn(LOGO.openrouter, 'openrouter/auto')
+  await clock.advance(3000)
+  model = 'x-ai/grok-4'
+  await clock.advance(3000)
+  await drawn(MAKER['x-ai']!, 'x-ai/grok-4')
+  rounds = [{ ok: true, model, cost: 0.25, usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 7 } }]
+  await clock.advance(3000)
+  await drawn(MAKER['x-ai']!, 'x-ai/grok-4')
+  expect(await usageText($)).toBe('OpenRouter | 1 agent · 100 in · 7 out · about $0.25')
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
+  await pane.press({ key: 'open-o1-0' })
+  expect((await pane.find({ type: 'Text', text: /grok.*about \$0\.25/ })) !== undefined).toBe(true)
+  await pane.unmount()
+})
+
+// The second is what the second command asks for; its run already names qwen/q, and its folder sorts last or first.
+for (const asked of ['qwen/q', 'openrouter/auto']) test(`one brief sent to x-ai/g and ${asked} keeps each icon on its own run`, async ($, on) => {
+  // The folders' random ends put the second model's run first.
+  const clock = guestWorld(on, ['110324-openrouter-b-aaaa', '110324-openrouter-b-bbbb'],
+    path => ({ model: path.includes('aaaa') ? 'qwen/q' : 'x-ai/g', rounds: [] }))
+  await $.session.start(START)
+  const command = 'python3 openrouter.py --brief b.md --model x-ai/g &\npython3 openrouter.py --brief b.md --model ' + asked
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'o2', command, input: { command } } as never)
+  await clock.advance(3000)
+  const row = await $.ui.mount({
+    plugin: 'agentstrip', component: 'ToolUse', requestId: 'o2', surface: 'desktop',
+    props: { tool_use_id: 'o2', tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  expect((await row.findAll({ type: 'Svg' })).filter((_, i) => i % 2 === 0).map(s => s.props.alt).join()).toBe('x-ai/g,qwen/q')
+  await row.unmount()
 })

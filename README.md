@@ -8,7 +8,7 @@ Watch, stop and check your agents from all three in one place, without leaving C
 A built-in skill teaches your main agent when to ask another one, and how to get a good answer.<br>
 For the Claude desktop app and the terminal, on macOS and Windows.
 
-[Install](#install) · [What you get](#what-you-get) · [Providers](#providers) · [Working with other agents](#working-with-other-agents) · [Local models](#local-models) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
+[Install](#install) · [What you get](#what-you-get) · [Providers](#providers) · [Working with other agents](#working-with-other-agents) · [Local models](#local-models) · [OpenRouter](#openrouter) · [Use](#use) · [What it touches](#what-it-touches) · [Limits](#limits)
 
 <img src="docs/hero.png" width="100%" alt="A chat with agent rows on the left and agentstrip on the right, listing four running agents and the finished ones">
 
@@ -30,9 +30,10 @@ This project was called Agent Deck before 0.11.0. If you used it then, install i
 
 - **Live rows.** Each agent's real model, current step and time. An agent's own helpers sit under it.
 - **Stop** on every agent that runs in the background.
-- **Results.** Open a finished agent for its answer and tokens, and a Claude agent also for its cost and transcript. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
+- **Results.** Open a finished agent for its answer and tokens, a Claude agent also for its cost and transcript, and an OpenRouter run for its cost. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
 - **Usage** for this session's agents, added up per provider.
-- **Two skills.** `delegate` helps your main agent use Codex, Gemini and Claude well. `local` hands small jobs to a model on your Mac.
+- **Three skills.** `delegate` helps your main agent use Codex, Gemini and Claude well. `local` hands small jobs to a model on your Mac. `openrouter` hands them to any model on OpenRouter.
+- **The right logo.** A run through OpenRouter shows the logo of the company that made the model, such as DeepSeek, Grok or Mistral.
 - **Your memory back.** Unload the local model with one press when you are done with it.
 
 <table>
@@ -63,6 +64,7 @@ Claude can hand work to other companies' agents. agentstrip puts them all in the
 | **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Codex](https://developers.openai.com/codex/cli/) signed in, Python 3.8 or later |
 | **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | Antigravity's `agy` signed in, Python 3.8 or later |
 | **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, Codex, Python 3.8 or later. [Setup](#local-models) |
+| **OpenRouter** (Grok, DeepSeek, Qwen, Kimi and more) | ✓ | ✓ | ✓ | Tokens and cost, once finished | macOS, an OpenRouter key, Codex, Python 3.8 or later. [Setup](#openrouter) |
 
 For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
 
@@ -112,7 +114,7 @@ The advice comes from the makers' own prompting guides and from studies on [revi
 **From another main agent.** Codex, Antigravity, or a local model that runs in one of them can use the same skills, though the strip itself only shows in Claude Code. Both programs look in `~/.agents/skills`, so link the skills there once, from a copy of this repo:
 
 ```bash
-mkdir -p ~/.agents/skills && ln -s "$PWD/skills/delegate" "$PWD/skills/local" ~/.agents/skills/
+mkdir -p ~/.agents/skills && ln -s "$PWD/skills/delegate" "$PWD/skills/local" "$PWD/skills/openrouter" ~/.agents/skills/
 ```
 
 On Windows, in PowerShell:
@@ -157,6 +159,16 @@ Another server must offer the OpenAI Responses API and list its models at `/v1/m
 
 **This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
+## OpenRouter
+
+Claude can hand small read-only tasks to any model on [OpenRouter](https://openrouter.ai) that can use tools. Name the model: "ask DeepSeek on OpenRouter to review scan.ts". Each run costs credits.
+
+**Setup:** a current [Codex](https://developers.openai.com/codex/cli/) (no sign-in needed) and an [OpenRouter key](https://openrouter.ai/settings/keys). Save the key in `~/.agentstrip/openrouter.key`, or set `OPENROUTER_API_KEY`. Never paste it in a chat. A spending limit on the key is a good idea.
+
+**The logo** is that of the model's maker. With `openrouter/auto`, which picks a model by itself, the row shows OpenRouter's mark until the first reply tells which model it was. A maker we have no logo for also shows OpenRouter's mark.
+
+**What leaves your computer:** the task and every file the model reads go to OpenRouter and to the company that runs the model. The model can read only the folder it is given, but everything in there except `.env` files. What those companies may keep is set in [OpenRouter's privacy settings](https://openrouter.ai/settings/privacy).
+
 ## Use
 
 The strip opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns).
@@ -189,7 +201,7 @@ In the terminal, Ctrl+X then Tab enters the strip, Tab moves, Enter presses and 
 
 The strip makes no network calls of its own and sends nothing anywhere. On your computer it:
 
-- reads the run folders of its two launchers, for those runs only;
+- reads the run folders of its launchers, for those runs only;
 - reads the end of the newest logs in `~/.codex/sessions`, only when a Codex agent ran, and keeps only the limit numbers;
 - lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - remembers the last 200 commands Claude ran, in memory and for this session only, to tell which one started an agent;
@@ -209,6 +221,13 @@ The local launcher, `scripts/local.py`, runs only when Claude hands a task to a 
 - unloads the model only when you press Unload model, type `/strip free` or ask for it. Nothing loads it again by itself unless the server is set to;
 - gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
 
+The OpenRouter launcher, `scripts/openrouter.py`, runs only when Claude hands a task to a model there. It:
+
+- fetches OpenRouter's public model list, then starts Codex with OpenRouter as its only model provider and your key;
+- lets the model run commands that read the folder it was given, without writing files or using the network;
+- keeps each run's task, steps and answer in `~/.agentstrip/runs` until you delete them, never the key;
+- gives Codex an empty temporary home and turns its analytics off. Codex still sends OpenRouter its own name and version, a random id for that run, the folder's full path, the date and your time zone.
+
 ## Limits
 
 - Linux is not supported.
@@ -216,12 +235,13 @@ The local launcher, `scripts/local.py`, runs only when Claude hands a task to a 
 - `scripts/ask.py` was tested live on macOS with Codex 0.180.0 and Claude. With Gemini only a refused run was tested live, because the quota was used up. As main agents, Antigravity and local models are untested.
 - On Windows, Codex reads and builds through `scripts/ask.py` from a normal desktop session. Over SSH it answers but could not run any command, with or without this launcher.
 - Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
+- OpenRouter: macOS only, one round per run, no editing. Tested on Codex 0.180.0 with a stand-in server, not yet with a real key. Which model answered and what it cost are read from Codex's own log, so a Codex update can break those two; the row then shows the model you asked for.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
 
-`claude plugin validate .`, `claude plugin test .`, `python3 scripts/ask_test.py` and `python3 scripts/local_test.py`. The two Python checks need macOS.
+`claude plugin validate .`, `claude plugin test .`, `python3 scripts/ask_test.py`, `python3 scripts/local_test.py` and `python3 scripts/openrouter_test.py`. The Python checks need macOS.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The logo files come from [T3 Code](https://github.com/pingdotgg/t3code), see [LICENSE-T3-CODE](LICENSE-T3-CODE). How `scripts/ask.py` holds each tool back is adapted from [Council](https://github.com/chaseai-yt/council), see [LICENSE-COUNCIL](LICENSE-COUNCIL). The Claude, OpenAI and Antigravity marks belong to their owners and only label which model ran. This project is not affiliated with Anthropic, OpenAI or Google.
+MIT, see [LICENSE](LICENSE). The logo files come from [T3 Code](https://github.com/pingdotgg/t3code), see [LICENSE-T3-CODE](LICENSE-T3-CODE), and for OpenRouter's models from [Lobe Icons](https://github.com/lobehub/lobe-icons), see [LICENSE-LOBE-ICONS](LICENSE-LOBE-ICONS), and [Simple Icons](https://github.com/simple-icons/simple-icons) (Xiaomi, CC0). How `scripts/ask.py` holds each tool back is adapted from [Council](https://github.com/chaseai-yt/council), see [LICENSE-COUNCIL](LICENSE-COUNCIL). All marks belong to their owners and only label which model ran. This project is not affiliated with any of these companies.

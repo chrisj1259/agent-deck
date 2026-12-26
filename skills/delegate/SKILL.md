@@ -23,6 +23,7 @@ Use one helper. Use two only when the user asks, or suggest it for a decision th
 | **Gemini** | A second opinion on a plan, design or text; web research | Cannot search, list folders or run anything: give the full path of every file, and paste in diffs and output. Its weekly quota can be small; `agy usage` shows it without using any. Put pasted material first and the question last, and say how much detail you want | `ask.py gemini` |
 | **Claude** | Wide searches, careful writing, parallel parts | Through `ask.py` it can search files, but not run commands or git. The Agent tool's own agents have the tools and permissions of your session | In Claude Code: the Agent tool, never `ask.py`. Elsewhere: `ask.py claude` |
 | **Local model** | Small reading jobs: summarize, find, explain | Slower and weaker, one run at a time, macOS only | The `local` skill |
+| **OpenRouter** | A small reading job on a model only it has: Grok, DeepSeek, Kimi, GLM, Llama, Mistral, Qwen in the cloud | Costs money and sends the work to third parties; reads one folder, macOS only | The `openrouter` skill |
 
 For a second opinion, pick another family: it finds partly different errors. Strong models still often err together, so agreement is not proof.
 
