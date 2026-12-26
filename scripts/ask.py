@@ -392,14 +392,12 @@ def pi_model(wanted):
     if not found:
         usable = []
         for provider in providers.values():
-            if not isinstance(provider, dict):
-                continue
-            try:
-                host = urlsplit(str(provider.get("baseUrl") or "")).hostname
-            except ValueError:
-                host = None
-            if is_here(host):
-                usable += [str(m["id"]) for m in provider.get("models") or [] if isinstance(m, dict) and m.get("id")]
+            for m in provider.get("models") or [] if isinstance(provider, dict) else []:
+                try:
+                    if isinstance(m, dict) and m.get("id") and is_here(urlsplit(str(m.get("baseUrl") or provider.get("baseUrl") or "")).hostname):
+                        usable.append(str(m["id"]))
+                except ValueError:
+                    pass  # An address that is none.
         usable = list(dict.fromkeys(usable))
         raise Failed(f"Pi has no model {target}" + (f". Usable local ids: {', '.join(usable)}" if usable else ""), 2)
     name, provider, url = found

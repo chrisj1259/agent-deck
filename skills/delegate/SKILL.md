@@ -91,7 +91,7 @@ Give each writer its own files, and do not edit the same ones meanwhile. When it
 `ask.py pi` uses the default model of the user's Pi settings; pass `--model <id>` only when the user names one. It works only for models on this computer.
 
 - **Before the first run,** check that the model is loaded: `lms ps` for LM Studio (`lms` may only be in `~/.lmstudio/bin`), `ollama ps` for Ollama. If it is not, or the server is off, ask the user before you start it: say which model, and that it can take a lot of memory. LM Studio may load it by itself as soon as you run. Ask at most once per session, and never download a model.
-- **Keep it small.** A broad job can run for many minutes and end without an answer. Give it a few statements or one file, and `--effort off` for simple checks.
+- **Keep it small, and one run at a time.** A broad job can run for many minutes and end without an answer. Give it a few statements or one file, and `--effort off` for simple checks.
 - **After a no, or if Pi is missing:** do the task yourself if a local model was your own idea. If the user asked for one, say what is missing and ask first.
 - **To free the memory** when the user wants that: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/free.py"`, or in Claude Code tell them about `/strip free`. LM Studio only. Not unasked: other programs may use the same model.
 - **It does not keep anything from the company that runs you:** you write the task and read the answer. If the user wants that, tell them.

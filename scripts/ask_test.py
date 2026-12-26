@@ -238,7 +238,7 @@ def main():
             _, run = check(0, "[pi | model: local-model", "pi", "--model", "second/local-model")
             told, _ = check(0, "", "pi", "--run-dir", run)
             assert told["models"]["providers"].keys() == {"second"}, "a follow-up moved to another provider"
-            check(2, "Usable local ids: local-model, org/model", "pi", "--model", "nope")
+            check(2, "Usable local ids: local-model, org/model\n", "pi", "--model", "nope")
             check(2, "Add the model server to Pi's models.json", "pi", PI_CODING_AGENT_DIR=str(home / "no-pi"))
             before = len(list(runs.glob("*/*")))
             check(2, "pi seat cannot write", "pi", "--write", "auto")
