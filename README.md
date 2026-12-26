@@ -155,7 +155,7 @@ Claude can hand small read-only tasks to any model on [OpenRouter](https://openr
 
 ## Use
 
-The strip opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns).
+The strip opens by itself when the first agent starts. In the terminal it does so only in a wide window (about 144 columns). In a narrower one, Claude Code's own agent list under the prompt shows each helper's model and step, and `/strip` opens the strip above the prompt.
 
 - `/strip` shows or hides it.
 - `/strip free` [takes the local model out of memory](#local-models).

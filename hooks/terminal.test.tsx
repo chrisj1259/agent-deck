@@ -27,18 +27,22 @@ const LIST = [
   agent('gpt', { brand: 'codex', model: 'gpt-6.2-sol', status: 'done', rounds: 0, step: 'Looks fine', end: 8, tokens: 7, input: 12_900 }),
 ]
 
-test('each agent is one line with its sign, who runs it and its step', async ($, on) => {
+test('beside the chat a running or failed agent has its step on a second line, others are one line', async ($, on) => {
   seed(on, { agents: { shape: 'agents-2', value: LIST }, now: 200_000 })
   const pane = await open($, 'dock')
   const line = async (id: string) => (await pane.find({ type: 'Button', key: `open-${id}` }))?.text
-  expect(await line('lead')).toBe('● lead  Sonnet · Waiting on helper')
-  expect(await line('silent')).toBe('◐ silent  Sonnet · Running a command')
-  expect(await line('bad')).toBe('✗ bad  Sonnet · No such file')
+  expect(await line('lead')).toBe('● lead   Waiting on helper · Sonnet')
+  expect(await line('silent')).toBe('◐ silent   Running a command · Sonnet')
+  expect(await line('bad')).toBe('✗ bad   No such file · Sonnet')
   // No logo here, so the line itself says it was Codex.
   expect(await line('gpt')).toBe('✓ gpt  Codex gpt-6.2-sol · Looks fine')
   expect((await pane.find({ type: 'Button', key: 'stop-helper' })) !== undefined).toBe(true)
   expect((await pane.find({ type: 'Button', key: 'stop-bad' })) === undefined).toBe(true)
   await pane.unmount()
+  // Above the prompt there is room to the side, and every line costs the chat one.
+  const wide = await open($, 'inline')
+  expect((await wide.find({ type: 'Button', key: 'open-lead' }))?.text).toBe('● lead  Sonnet · Waiting on helper')
+  await wide.unmount()
 })
 
 const MODEL = 'qwen/qwen4-35b-a3b-instruct-2507-mlx-8bit'
@@ -56,8 +60,8 @@ test('an OpenRouter run goes by its model, and by name before there is one', asy
   seed(on, { agents: { shape: 'agents-2', value: [routed('auto', ''), routed('grok', 'x-ai/grok-4')] }, now: 200_000 })
   const pane = await open($, 'dock')
   const line = async (id: string) => (await pane.find({ type: 'Button', key: `open-${id}` }))?.text
-  expect(await line('auto')).toBe('● auto  OpenRouter · Running a command')
-  expect(await line('grok')).toBe('● grok  x-ai/grok-4 · Running a command')
+  expect(await line('auto')).toBe('● auto   Running a command · OpenRouter')
+  expect(await line('grok')).toBe('● grok   Running a command · x-ai/grok-4')
   await pane.unmount()
 })
 
@@ -66,12 +70,12 @@ test('a local run goes by its model in every state', async ($, on) => {
   const pane = await open($, 'dock')
   const line = async (id: string) => (await pane.find({ type: 'Button', key: `open-${id}` }))?.text
   const has = async (key: string) => (await pane.find({ type: 'Button', key })) !== undefined
-  expect(await line('reads')).toBe(`● reads  ${MODEL} · Reading files`)
+  expect(await line('reads')).toBe(`● reads   Reading files · ${MODEL}`)
   // Waiting its turn is not going quiet, however long it takes.
-  expect(await line('queued')).toBe(`○ queued  ${MODEL} · Waiting for the local model`)
+  expect(await line('queued')).toBe(`○ queued   Waiting for the local model · ${MODEL}`)
   expect(await line('good')).toBe(`✓ good  ${MODEL} · Two files use it`)
   // The server never said which model it has.
-  expect(await line('off')).toBe("✗ off  Local · LM Studio's server is off")
+  expect(await line('off')).toBe("✗ off   LM Studio's server is off · Local")
   expect(await line('ended')).toBe(`■ ended  ${MODEL} · Thinking`)
   expect([await has('stop-reads'), await has('stop-queued'), await has('stop-good'), await has('view-good')].join()).toBe('true,true,false,false')
   expect((await pane.find({ type: 'Text', text: `Claude asked it on your local model server. Model: ${MODEL}.` })) !== undefined).toBe(true)
@@ -164,4 +168,49 @@ test('a parent woken by its helper keeps its clock', async ($, on) => {
   const pane = await open($, 'dock')
   expect((await pane.find({ type: 'Text', text: /^30s$/ })) !== undefined).toBe(true)
   await pane.unmount()
+})
+
+test('the chat says that a helper failed or was stopped, where the engine says finished', async ($, on) => {
+  const values = { agents: { shape: 'agents-2', value: [
+    local('off', { status: 'failed', step: 'No such model', toolUseIds: ['t0', 't1'] }), local('ended', { status: 'stopped', toolUseIds: ['t2'] }),
+    local('good', { status: 'done', toolUseIds: ['t3'] }), agent('claude', { status: 'failed', toolUseIds: ['t4'] }),
+  ] } }
+  seed(on, values)
+  let passed = false
+  on('ui.render', { component: 'UserMessage' }, (_, e, next) => { passed = true; return next(e) })
+  const says = async (id: string, toolUseId: string, status = 'completed', surface = 'terminal') => {
+    passed = false
+    const row = await $.ui.mount({ plugin: 'agentstrip', component: 'UserMessage', requestId: toolUseId, surface, props: {
+      origin: { kind: 'task-notification' }, isExpanded: false, text: `Agent "${id}" finished`, task: { id, toolUseId, status, durationMs: 3000 },
+    } } as never)
+    const text = passed ? 'engine' : (await row.find({ type: 'Text' }))?.text
+    await row.unmount()
+    return text
+  }
+  expect(await says('off', 't1')).toBe('✗ Agent "off" failed: No such model · 3s')
+  expect(await says('ended', 't2')).toBe('■ Agent "ended" was stopped · 3s')
+  // An earlier round, one that went well, one the engine itself calls failed, Claude's own agent, and the app.
+  expect(await says('off', 't0')).toBe('engine')
+  expect(await says('good', 't3')).toBe('engine')
+  expect(await says('ended', 't2', 'killed')).toBe('engine')
+  expect(await says('claude', 't4')).toBe('engine')
+  expect(await says('off', 't1', 'completed', 'desktop')).toBe('engine')
+  // A follow-up that went well does not change how the first round ended.
+  values.agents.value[0] = local('off', { status: 'done', toolUseIds: ['t0', 't1', 't5'] })
+  expect(await says('off', 't1')).toBe('✗ Agent "off" failed: No such model · 3s')
+  expect(await says('off', 't5')).toBe('engine')
+})
+
+test("the terminal's own agent list tells a helper's model and step", async ($, on) => {
+  seed(on, { agents: { shape: 'agents-2', value: [local('reads', { step: 'Reading files' })] } })
+  let label: unknown
+  on('ui.render', { component: 'AgentRow' }, (_, e, next) => { label = e.props.label; return next(e) })
+  const row = async (type: string, surface: string) => {
+    const it = await $.ui.mount({ plugin: 'agentstrip', component: 'AgentRow', requestId: 'reads', surface, props: { id: 'reads', type, label: 'reads', status: 'running', rowIds: ['reads'], isHidden: false } } as never)
+    await it.unmount()
+    return label
+  }
+  expect(await row('agentstrip:pi', 'terminal')).toBe(`reads · ${MODEL} · Reading files`)
+  expect(await row('agentstrip:pi', 'desktop')).toBe('reads')
+  expect(await row('Explore', 'terminal')).toBe('reads')
 })

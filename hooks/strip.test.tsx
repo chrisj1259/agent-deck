@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 import type { Agent, HandOff } from '../types'
 import { LOGO } from './icons'
 import { logoOf, MAKER } from './makers'
-import { isReport, seatOf, taskOf } from './helpers'
+import { isReport, seatOf, taskOf, whyCut } from './helpers'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
@@ -927,6 +927,11 @@ test('another program answers a helper agent, Claude\'s model never does', async
   await ask('Again', { resume })
   expect((await step('three', 0)).toolUses[0]!.input).toEqual({ message: 'Not started: a rule says no' })
   expect(argv.length + asked).toBe(0)
+})
+
+test("a stop from Claude Code's own list is not told as a start that failed", () => {
+  expect(whyCut('HooksError: agentstrip: $.process.spawn(python3) aborted')).toBe('It was stopped.')
+  expect(whyCut(new Error('no python3'))).toBe('It could not be started: Error: no python3')
 })
 
 test('a helper\'s report is not shown in the chat, and no other message is touched', async ($, on) => {

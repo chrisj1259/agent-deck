@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
-import { brandOf, isReport, type Seat, seatOf, taskOf } from './helpers'
+import { brandOf, isReport, type Seat, seatOf, taskOf, whyCut } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
 import {
@@ -10,7 +10,7 @@ import {
   memoryOf, stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
 import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
-import { drawTerminal } from './terminal'
+import { drawEnding, drawTerminal } from './terminal'
 
 const NAME = 'agentstrip'
 // Heads its section in the app's side panel, beside Connectors and Usage.
@@ -43,6 +43,8 @@ let isFreeing = false
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
 let lastAlert = 'none yet'
+// How each round of a helper ended, by the call that asked for it.
+const endings = new Map<string, Agent>()
 let lastReport = 'none drawn yet'
 // The strip button the person moved to or clicked last.
 let focused: string | undefined
@@ -265,7 +267,7 @@ async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
     // The folder is for a follow-up by command. This agent is asked again by itself.
     return out.trim().replace(/ \| run-dir: [^\]\n]+(?=\]$)/, '') || 'It gave no answer.'
   } catch (err) {
-    return (out = `It could not be started: ${err}`)
+    return (out = whyCut(err))
   } finally {
     // The launcher removes it once copied. This is for one that never got that far.
     await $.fs.remove(file).catch(() => undefined)
@@ -984,11 +986,27 @@ export const register: Register = on => {
   // ---- The row in the chat ----
 
   // Claude reads a helper's report and tells what matters, and the strip keeps the answer, so the chat does not show it too.
-  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    const { task } = e.props
+    if (e.surface === 'terminal' && task?.toolUseId && task.status === 'completed') {
+      const a = (await read($, agentsAtom)).find(a => a.id === task.id && a.rounds !== undefined)
+      // A follow-up starts the row anew, and the chat's older line must keep saying how its own round ended.
+      if (a && !isLive(a) && a.toolUseIds.at(-1) === task.toolUseId) endings.set(task.toolUseId, a)
+      const ended = endings.get(task.toolUseId)
+      if (ended && ended.status !== 'done') return drawEnding($.ui.resolve(e), ended, task.durationMs === undefined ? '' : duration(task.durationMs))
+    }
     if (e.props.isExpanded || !e.props.from || !isReport(e.props.from.name, e.props.text)) return next(e)
     lastReport = `hidden (${e.surface})`
     const { Box } = $.ui.resolve(e)
     return <Box />
+  })
+
+  // The terminal's own agent list under the prompt: in a narrow window it is all there is until /strip.
+  on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || !seatOf(e.props.type)) return next(e)
+    const list = await read($, agentsAtom)
+    const a = list.find(a => a.id === e.props.id)
+    return next(a ? { ...e, props: { ...e.props, label: `${a.name} · ${whoOf(a)} · ${lineOf(list, a)}` } } : e)
   })
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {

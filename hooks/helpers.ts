@@ -16,3 +16,6 @@ export function taskOf(prompt: string) {
 /** Whether a message is a helper's report: by its sender, or by the last line its launcher adds when Claude gave the agent a name. */
 export const isReport = (from: string, text: string) =>
   Boolean(seatOf(from)) || /\[(?:(?:codex|gemini|pi) \| |OpenRouter model: )[^\n]*$/.test(text.trimEnd())
+
+/** Why the launcher's command broke off. A stop from Claude Code's own list ends it under us, and Claude would read that as a start that failed. */
+export const whyCut = (err: unknown) => (/ aborted\b/.test(String(err)) ? 'It was stopped.' : `It could not be started: ${err}`)
