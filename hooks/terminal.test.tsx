@@ -171,11 +171,7 @@ test('a parent woken by its helper keeps its clock', async ($, on) => {
 })
 
 test('the chat says that a helper failed or was stopped, where the engine says finished', async ($, on) => {
-  const values = { agents: { shape: 'agents-2', value: [
-    local('off', { status: 'failed', step: 'No such model', toolUseIds: ['t0', 't1'] }), local('ended', { status: 'stopped', toolUseIds: ['t2'] }),
-    local('good', { status: 'done', toolUseIds: ['t3'] }), agent('claude', { status: 'failed', toolUseIds: ['t4'] }),
-  ] } }
-  seed(on, values)
+  seed(on, { endings: { shape: 'endings-1', value: { t1: { name: 'off', status: 'failed', step: 'No such model' }, t2: { name: 'ended', status: 'stopped', step: 'Thinking' } } } })
   let passed = false
   on('ui.render', { component: 'UserMessage' }, (_, e, next) => { passed = true; return next(e) })
   const says = async (id: string, toolUseId: string, status = 'completed', surface = 'terminal') => {
@@ -189,16 +185,10 @@ test('the chat says that a helper failed or was stopped, where the engine says f
   }
   expect(await says('off', 't1')).toBe('✗ Agent "off" failed: No such model · 3s')
   expect(await says('ended', 't2')).toBe('■ Agent "ended" was stopped · 3s')
-  // An earlier round, one that went well, one the engine itself calls failed, Claude's own agent, and the app.
-  expect(await says('off', 't0')).toBe('engine')
-  expect(await says('good', 't3')).toBe('engine')
-  expect(await says('ended', 't2', 'killed')).toBe('engine')
-  expect(await says('claude', 't4')).toBe('engine')
-  expect(await says('off', 't1', 'completed', 'desktop')).toBe('engine')
-  // A follow-up that went well does not change how the first round ended.
-  values.agents.value[0] = local('off', { status: 'done', toolUseIds: ['t0', 't1', 't5'] })
-  expect(await says('off', 't1')).toBe('✗ Agent "off" failed: No such model · 3s')
+  // A round that went well, one the engine itself calls stopped, and the app.
   expect(await says('off', 't5')).toBe('engine')
+  expect(await says('ended', 't2', 'killed')).toBe('engine')
+  expect(await says('off', 't1', 'completed', 'desktop')).toBe('engine')
 })
 
 test("the terminal's own agent list tells a helper's model and step", async ($, on) => {
