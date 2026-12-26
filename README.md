@@ -22,7 +22,7 @@ For the Claude desktop app and the terminal, on macOS and Windows.
 /plugin install agentstrip --marketplace chrisj1259/agentstrip
 ```
 
-Then start a new session. This needs Claude Code 2.1.275 or later. It was tested on 2.1.355 and 2.1.357.
+Then start a new session. This needs Claude Code 2.1.275 or later. It was tested on 2.1.355, 2.1.357 and 2.1.358.
 
 This project was called Agent Deck before 0.11.0. If you used it then, install it again under the new name and move your settings: `mv ~/.agent-deck ~/.agentstrip`. The `/deck` commands are now `/strip`.
 
