@@ -29,7 +29,7 @@ from pathlib import Path
 if os.name == "nt":
     sys.exit("OpenRouter models need macOS for now.")
 
-from ask import HOME, Failed, catch_stops, events, folded, new_name, refuse_guest, watch, write_meta
+from ask import HOME, Failed, catch_stops, drop_brief, events, folded, new_name, refuse_guest, watch, write_meta
 
 URL = "https://openrouter.ai/api/v1"
 KEY_ENV = "OPENROUTER_API_KEY"
@@ -243,6 +243,7 @@ def main():
     began, exit_code, trace = time.time(), 0, None
     try:
         shutil.copyfile(a.brief, run_dir / "r1-brief.md")
+        drop_brief(a.brief)
         cwd, own = folded(a.cwd), folded(HOME)
         if cwd == own or own in cwd.parents or cwd in own.parents:
             raise Failed(f"--cwd must not hold, or lie in, {HOME}: the model could read your keys and runs. "

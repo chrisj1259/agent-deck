@@ -207,6 +207,12 @@ def main():
         (run / "meta.json").write_text(json.dumps(old))
         check(0, "", "codex", "--run-dir", run)
         check(2, "started with files", "codex", "--run-dir", run, "--no-files")
+        # A task of the strip's own agents goes once it is copied; any other brief stays.
+        (runs.parent / "briefs").mkdir()
+        ours = runs.parent / "briefs/a1-task.md"
+        ours.write_text("from the strip")
+        told, run = check(0, "", "codex", "--brief", ours)
+        assert told["brief"] == "from the strip" and "-codex-a1-task-" in run.name and not ours.exists() and (home / "My Plan.md").exists()
         if sys.platform == "darwin":
             # Pi: local models through Pi's own config, with only the chosen provider and no write access.
             told, run = check(0, "[pi | model: local-model", "pi")

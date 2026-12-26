@@ -42,6 +42,20 @@ For a second opinion, leave out your own view and any other helper's: a model th
 
 ## 2. Run it
 
+**In Claude Code, start it with the Agent tool**, so the user sees a real subagent: `subagent_type` is `agentstrip:codex`, `agentstrip:gemini` or `agentstrip:pi`, `description` is a short name, and `prompt` is the brief itself, with no file. agentstrip passes it on; no Claude model reads or answers it, so what `model` you give changes nothing. Options go on the prompt's first line, the same ones as below, without `--brief`:
+
+```
+--cwd "<project folder>" --effort high
+<the brief>
+```
+
+- Without `--cwd` it works in the session's folder.
+- **To follow up, use SendMessage** to the same agent. Give `--write` again on the first line if it should go on building.
+- In auto mode the report comes with a note that the safety review was unavailable. That is expected: the answer is another company's, and Claude's review did not see it. Check it as in step 3.
+- If it replies that agentstrip did not reach the helper, or the agent type is missing, use the command below.
+
+**Anywhere else, use the command**, with the brief in a file:
+
 ```
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ask.py" codex --brief "<file>" --cwd "<project folder>"
 ```
@@ -49,7 +63,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ask.py" codex --brief "<file>" --cwd "<pr
 If the path above still starts with a `$`, use `<the folder of this SKILL.md>/../../scripts/ask.py`. That folder may be a link: on Windows, use the folder it points to. There, `python3` may be `python`.
 
 - Write the helper's name and both paths out in full, and call `python3` directly, not from a script of your own: agentstrip finds the run that way.
-- Run it in the background (in Claude Code `run_in_background: true`, with a short `description`, which becomes the row's name) and work on your own part. A review takes minutes.
+- Run it in the background (with the command in Claude Code: `run_in_background: true` and a short `description`, which becomes the row's name) and work on your own part. A review takes minutes.
 - For a quick question or second opinion that needs no files, use `--no-files` instead of `--cwd`, and paste any needed text into the brief. The helper starts in an empty folder, and follow-ups stay that way.
 - `--read <folder>` lets it read one more folder. Pass `--model` only when the user or their rules name one. Raise `--effort` only for a hard problem with several possible causes; it uses more quota.
 - **If you work in a sandbox yourself** (Codex, or a local model run by Codex), the helper needs the network and its own files in your home folder. Ask for approval to run this one command outside the sandbox. If you cannot, tell the user.
@@ -64,7 +78,7 @@ Tell the user which model answered, where you agree, where you differ and what y
 
 ## Follow up
 
-To push back or dig deeper, continue the same conversation. It remembers, so send only what is new:
+To push back or dig deeper, continue the same conversation. It remembers, so send only what is new. For an agent, that is SendMessage; for the command:
 
 ```
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ask.py" codex --brief "<next file>" --run-dir "<run-dir from the last line>"
@@ -88,7 +102,7 @@ Give each writer its own files, and do not edit the same ones meanwhile. When it
 
 ## Local model
 
-`ask.py pi` uses the default model of the user's Pi settings; pass `--model <id>` only when the user names one. It works only for models on this computer.
+`agentstrip:pi`, or `ask.py pi`, uses the default model of the user's Pi settings; pass `--model <id>` only when the user names one. It works only for models on this computer.
 
 - **Before the first run,** check that the model is loaded: `lms ps` for LM Studio (`lms` may only be in `~/.lmstudio/bin`), `ollama ps` for Ollama. If it is not, or the server is off, ask the user before you start it: say which model, and that it can take a lot of memory. LM Studio may load it by itself as soon as you run. Ask at most once per session, and never download a model.
 - **Keep it small, and one run at a time.** A broad job can run for many minutes and end without an answer. Give it a few statements or one file, and `--effort off` for simple checks.

@@ -258,6 +258,9 @@ export const isGuest = (command: string, runDir: string) => {
   return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command) || command.trim() === 'pi'
 }
 
+/** A run folder is named after the brief's file, cut the same way as in scripts/ask.py. */
+export const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+
 /** The names a run folder can hold for each brand. */
 const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'pi', openrouter: 'openrouter' } as const
 
@@ -282,8 +285,7 @@ export function guestsOf(typed: string) {
     return {
       brand: seat === 'gemini' ? 'antigravity' as const : seat === 'pi' ? 'local' as const : seat as 'codex' | 'openrouter',
       model: model && !model.includes('$') ? model : '',
-      // A run folder is named after the brief, cut the same way.
-      brief: file.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40),
+      brief: slugOf(file),
       // A path with a shell variable in it cannot be read from here.
       runDir: dir && /^(\/|[A-Za-z]:)/.test(dir) && !dir.includes('$') ? plainPath(dir) : undefined,
     }

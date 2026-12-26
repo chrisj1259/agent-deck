@@ -32,8 +32,9 @@ This project was called Agent Deck before 0.11.0. If you used it then, install i
 - **Stop** on every agent that runs in the background.
 - **Results.** Open a finished agent for its answer and tokens, a Claude agent also for its cost and transcript, and an OpenRouter run for its cost. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
 - **Usage** for this session's agents, added up per provider.
+- **Real subagents.** Codex, Gemini, OpenRouter and local models run as Claude Code's own subagents (`agentstrip:codex`, `gemini`, `openrouter` and `pi`), and a follow-up goes on in the same one.
 - **Two skills.** `delegate` helps your main agent use Codex, Gemini, Claude and a model on your own Mac well. `openrouter` hands small jobs to any model on OpenRouter.
-- **The right logo.** A run through OpenRouter shows the logo of the company that made the model, such as DeepSeek, Grok or Mistral.
+- **The right logo.** A run through OpenRouter shows the logo of the company that made the model, such as DeepSeek, Grok or Mistral. A well-known local model, such as Qwen, Llama or Gemma, shows its maker's logo too.
 - **Your memory back.** Unload the local model with one press when you are done with it.
 
 <table>
@@ -72,7 +73,9 @@ For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run gets its own row. An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
+Each run is a real subagent of Claude Code, so the app counts it, shows it and can stop it like its own, and it gets its own row in the strip. The other program does the work: no Claude model runs in it, so it costs no Claude tokens beyond the task and the answer. In auto mode Claude Code notes that its safety review did not see such an answer.
+
+An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
 
 ## Working with other agents
 
@@ -187,6 +190,8 @@ The strip makes no network calls of its own and sends nothing anywhere. On your 
 - lists the running processes every 2 seconds (5 on Windows) once Claude has run a command, to find agents that a plain command started and to see whether a run is alive. It keeps an agent's process number, start time and model, never its command line. It ends one only when you press Stop on it;
 - remembers the last 200 commands Claude ran, in memory and for this session only, to tell which one started an agent;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
+
+The strip's mod answers for its own four agent types: it hands the task to a launcher below and gives back what that prints. The task passes through `~/.agentstrip/briefs`, where the launcher removes it once it has its copy. Starting one asks what Claude Code asks for any subagent, not for a command; a deny rule for the launcher's command still holds.
 
 The launcher for Codex, Gemini, Claude and local models, `scripts/ask.py`, runs only when an agent asks another one. It:
 

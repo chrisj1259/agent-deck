@@ -56,7 +56,40 @@ function makerOf(id: string) {
   return key && Object.hasOwn(MAKER, key) ? MAKER[key] : undefined
 }
 
-/** A row's logo: the model's maker for an OpenRouter run, or for Claude Code pointed at OpenRouter; else its brand's. */
+/** Makers by how their models' names begin. A community remix, such as dolphin-mistral, is not its base model's maker's, so it has none. */
+const LOCAL: [RegExp, string][] = [
+  [/^(code)?qwen|^qwq/, 'qwen'],
+  [/^(llama.*)?nemotron/, 'nvidia'],
+  [/^muse-(glimmer|spark)/, 'meta'],
+  [/^(meta-)?(code)?llama(?!-pro|.*(uncensored|chinese|gradient|groq|chatqa))/, 'meta'],
+  [/^(code|embedding|function|med|shield|translate)?gemma/, 'google-gemma'],
+  [/^(mistral(?![a-z]|-openorca)|mixtral|ministral|codestral|devstral|magistral|mathstral|pixtral|voxtral)/, 'mistralai'],
+  [/^deepseek(?!.*chimera)/, 'deepseek'],
+  [/^phi(?![a-z])/, 'microsoft'],
+  [/^gpt-oss/, 'openai'],
+  [/^glm/, 'z-ai'],
+  [/^kimi/, 'moonshotai'],
+  [/^minimax/, 'minimax'],
+  [/^granite/, 'ibm-granite'],
+  [/^(command-[ar]|aya(?![a-z])|north-mini-code)/, 'cohere'],
+  [/^ergo(?![a-z])/, 'amazon'],
+  [/^pplx/, 'perplexity'],
+  [/^lfm/, 'liquid'],
+  [/^(hunyuan|hy\d)/, 'tencent'],
+  [/^mimo/, 'xiaomi'],
+  [/^ernie/, 'baidu'],
+  [/^seed-oss/, 'bytedance-seed'],
+  [/^solar(?![a-z])/, 'upstage'],
+]
+
+/** A local server names a model without its maker, or with whoever packed it: qwen4-35b, lmstudio-community/Qwen4-35B, google_gemma-3. */
+function localMaker(id: string) {
+  const name = id.toLowerCase().replace(/^.*\//, '')
+  const key = LOCAL.find(([begins]) => begins.test(name) || begins.test(name.replace(/^[^_]*_/, '')))?.[1]
+  return key && MAKER[key]
+}
+
+/** A row's logo: the model's maker for an OpenRouter run, a well-known local model, or Claude Code pointed at OpenRouter; else its brand's. */
 export function logoOf(a: Pick<Agent, 'brand' | 'model'>): string {
-  return (a.brand === 'openrouter' || a.brand === 'claude' ? makerOf(a.model) : undefined) ?? LOGO[a.brand]
+  return (a.brand === 'openrouter' || a.brand === 'claude' ? makerOf(a.model) : a.brand === 'local' ? localMaker(a.model) : undefined) ?? LOGO[a.brand]
 }

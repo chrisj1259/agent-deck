@@ -1,10 +1,11 @@
-import type { AgentInfo } from 'claude-code'
+import type { AgentInfo, TurnStepResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
 import { LOGO } from './icons'
 import { logoOf, MAKER } from './makers'
+import { seatOf, taskOf } from './helpers'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
@@ -712,7 +713,15 @@ test('a row draws its model\'s maker, else its brand', () => {
   expect(of('x-ai/grok-4', 'claude')).toBe(MAKER['x-ai'])
   expect(of('claude-sonnet-5-6', 'claude')).toBe(LOGO.claude)
   expect(of('nobody/model', 'claude')).toBe(LOGO.claude)
-  expect(of('qwen/qwen3', 'local')).toBe(LOGO.local)
+  for (const id of ['qwen4-35b-a3b', 'qwen/qwen3', 'lmstudio-community/Qwen4-35B']) expect(of(id, 'local')).toBe(MAKER.qwen)
+  const local = {
+    'llama3.3:70b': 'meta', 'Meta-Llama-3.1-8B': 'meta', 'hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M': 'meta', 'Llama-3.3-Nemotron-49B': 'nvidia',
+    'google/gemma-3-12b': 'google-gemma', 'google_gemma-3-12b': 'google-gemma', '/models/mistral-small.gguf': 'mistralai', 'mistralai_Mistral-Small-3.2': 'mistralai',
+    'deepseek-r1-distill-qwen': 'deepseek', phi4: 'microsoft', 'gpt-oss:20b': 'openai', 'zai-org/glm-5.3-flash': 'z-ai', 'kimi-k3': 'moonshotai', 'command-r7b': 'cohere', 'muse-glimmer-1.5': 'meta',
+  }
+  for (const [id, maker] of Object.entries(local)) expect(`${id}: ${of(id, 'local') === MAKER[maker]}`).toBe(`${id}: true`)
+  for (const id of ['', 'some-model', 'dolphin-mistral', 'phind-codellama', 'mistrallite', 'llama3-gradient', 'reflection', 'constructor'])
+    expect(`${id}: ${of(id, 'local') === LOGO.local}`).toBe(`${id}: true`)
   expect(of('x-ai/grok-4', 'codex')).toBe(LOGO.codex)
 })
 
@@ -809,4 +818,70 @@ for (const asked of ['qwen/q', 'openrouter/auto']) test(`one brief sent to x-ai/
   })
   expect((await row.findAll({ type: 'Svg' })).filter((_, i) => i % 2 === 0).map(s => s.props.alt).join()).toBe('x-ai/g,qwen/q')
   await row.unmount()
+})
+
+test('the first line of a helper agent\'s prompt holds the launcher\'s options', () => {
+  expect(taskOf('--cwd "/a b/c" --model=x/y --effort \'low\'\nRead it.\n--not an option')).toEqual({
+    options: ['--cwd', '/a b/c', '--model=x/y', '--effort', 'low'], brief: 'Read it.\n--not an option', model: 'x/y',
+  })
+  expect(taskOf('--model "x/y"\nGo').model).toBe('x/y')
+  expect(taskOf('What is\n--this?')).toEqual({ options: [], brief: 'What is\n--this?', model: '' })
+  expect(seatOf('agentstrip:pi')).toBe('pi')
+  expect(seatOf('general-purpose') ?? seatOf('other:pi') ?? seatOf()).toBe(undefined)
+})
+
+test('another program answers a helper agent, Claude\'s model never does', async ($, on) => {
+  on('state.get', (_, e, next) => next(e))
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('clock.after', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('fs.read', () => { throw new Error('no such file') })
+  const written: string[] = []
+  on('fs.write', (_, e) => { written.push(`${e.path.split(/[\\/]/).pop()}|${(e as { text?: string; data?: string }).text ?? (e as { data?: string }).data}`); return { value: undefined } as never })
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'abcdefgh123' }))
+  on('agent.list', () => ({ value: [{ id: 'abcdefgh123', type: 'agentstrip:pi', status: 'running' }] }) as never)
+  on('session.messages', () => ({ value: [{ role: 'user', text: '--effort off\nFind it.', toolUses: [] }] }) as never)
+  let decision = 'allow'
+  on('tool.check', () => ({ decision, reason: 'a rule says no' }) as never)
+  let argv: readonly string[] = []
+  let code = 0
+  on('process.spawn', async function* (_, e) {
+    argv = e.argv
+    yield (code ? { stream: 'stderr', text: 'ask.py: it broke' } : { stream: 'stdout', text: 'Found\n\n[pi | run-dir: /r/one]' }) as never
+    return { value: { code, signal: null } } as never
+  })
+  let asked = 0
+  on('turn.step', async function* (_, e) { asked++; return { turnId: e.turnId, index: e.index, answer: 'Claude', toolUses: [], stopReason: 'end_turn', usage: null } as never })
+  const ask = (prompt: string, more = {}) =>
+    $.agent.spawn({ tool_use_id: 't1', prompt, description: 'Find: It', subagentType: 'agentstrip:pi', background: true, permissionMode: 'auto', ...more } as never)
+  const resume = { agentId: 'abcdefgh123' }
+  await ask('--effort off\nFind it.')
+  const step = async (turnId: string, index: number) => {
+    const run = $.turn.step({ turnId, index, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'abcdefgh123' } as never)
+    let piece = await run.next()
+    while (!piece.done) piece = await run.next()
+    return piece.value as TurnStepResult
+  }
+  // Auto mode takes the report through a tool; where that is missing, the next step says the same as text, without a second run.
+  expect((await step('one', 0)).toolUses).toEqual([{ name: 'SubagentHandback', input: { message: 'Found\n\n[pi | run-dir: /r/one]' } }])
+  expect(argv.slice(2).join(' ')).toMatch(/^pi --effort off --brief .*abcdefgh-find-it\.md$/)
+  expect(written.join()).toBe('abcdefgh-find-it.md|Find it.')
+  argv = []
+  expect((await step('one', 1)).answer).toMatch(/^Found/)
+  expect(argv.length).toBe(0)
+  // A follow-up goes on in the same conversation, with the new question. The messages still end with the old one.
+  await ask('And now?', { resume, permissionMode: 'default' })
+  expect((await step('next', 0)).answer).toMatch(/^Found/)
+  expect(argv.slice(-2).join(' ')).toBe('--run-dir /r/one')
+  expect(written.at(-1)).toBe('abcdefgh-find-it.md|And now?')
+  expect((await step('lost', 0)).answer).toBe('The follow-up did not arrive. Send it again.')
+  code = 1
+  await ask('Again', { resume })
+  expect((await step('two', 0)).toolUses[0]!.input).toEqual({ message: 'ask.py: it broke' })
+  // A deny rule for the command holds, though no Bash call is made.
+  decision = 'deny'
+  argv = []
+  await ask('Again', { resume })
+  expect((await step('three', 0)).toolUses[0]!.input).toEqual({ message: 'Not started: a rule says no' })
+  expect(argv.length + asked).toBe(0)
 })

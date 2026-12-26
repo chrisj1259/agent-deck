@@ -1,11 +1,12 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
+import { brandOf, type Seat, seatOf, taskOf } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
 import {
-  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
+  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, slugOf, stamp,
   memoryOf, stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
 import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
@@ -215,6 +216,76 @@ async function pollGuests($: $, now: number) {
     await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input, ...cost }))
     announce($, [{ ...a, status }])
   }
+}
+
+// ---- Agents of Claude's Agent tool that another program answers (agents/*.md) ----
+
+// Each agent's last answer, for when the engine asks the same turn for one more step.
+const answers = new Map<string, { turnId: string; text: string }>()
+// What each agent was asked last, and in which permission mode. The messages of an agent leave out what a follow-up asked.
+const asked = new Map<string, { prompt?: string; isAuto: boolean }>()
+
+/** Runs the launcher on what the agent was asked last. It never throws: a failed hook would let Claude's own model answer instead. */
+async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
+  const row = (await read($, agentsAtom)).find(a => a.id === agentId)
+  const file = `${homeOf($.plugin.root) ?? ''}/.agentstrip/briefs/${row?.brief || agentId}.md`
+  let out = ''
+  let code: number | null = 1
+  try {
+    let prompt = asked.get(agentId)?.prompt
+    if (prompt === undefined) {
+      if (answers.has(agentId)) return (out = 'The follow-up did not arrive. Send it again.')
+      const said = await $.session.messages({ agentId })
+      if ('deny' in said) return (out = `Its task could not be read: ${said.deny}`)
+      prompt = said.find(m => m.role === 'user' && m.text.trim())?.text ?? ''
+    }
+    // Used once: an old question must never be asked again as if it were the new one.
+    asked.set(agentId, { isAuto: asked.get(agentId)?.isAuto ?? false })
+    const { options, brief } = taskOf(prompt)
+    if (seat === 'openrouter' && (answers.has(agentId) || row?.runDir)) return 'An OpenRouter run has one round. Start a new agent, with all it needs in the prompt.'
+    await $.fs.write(file, brief)
+    const argv = [isWindows($) ? 'python' : 'python3', `${$.plugin.root}/scripts/${seat === 'openrouter' ? 'openrouter' : 'ask'}.py`, ...(seat === 'openrouter' ? [] : [seat]),
+      ...options, '--brief', file, ...(row?.runDir && !options.some(o => o.startsWith('--run-dir')) ? ['--run-dir', row.runDir] : [])]
+    // A deny rule of the person's for this command holds here too.
+    const verdict = await $.tool.check({ tool: 'Bash', input: { command: argv.map(a => (/^[\w./:=-]+$/.test(a) ? a : JSON.stringify(a))).join(' ') } })
+    if (verdict.decision === 'deny') return (out = `Not started: ${verdict.reason ?? 'your permission rules deny the command'}`)
+    const run = $.process.spawn({ argv })
+    let errors = ''
+    for await (const piece of run) piece.stream === 'stderr' ? (errors += piece.text) : (out += piece.text)
+    code = (await run.result).code
+    // A short run can end before the poll finds its folder, and a follow-up needs it.
+    const runDir = /\| run-dir: ([^\]\n]+)\]\s*$/.exec(out)?.[1]
+    if (runDir) await patch($, agentId, () => ({ runDir: runDir.replace(/\\/g, '/') }))
+    if (code !== 0) out = `${errors.trim()}\n${out.trim()}`.trim()
+    return out.trim() || 'It gave no answer.'
+  } catch (err) {
+    return (out = `It could not be started: ${err}`)
+  } finally {
+    // The launcher removes it once copied. This is for one that never got that far.
+    await $.fs.remove(file).catch(() => undefined)
+    // Without a run folder nothing else can end the row.
+    const now = await $.clock.now().catch(() => 0)
+    if (code !== 0 && row) await patch($, agentId, a => (a.runDir || !isLive(a) ? {} : { status: 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
+  }
+}
+
+/** One step of such an agent, answered without Claude's model. */
+async function* helperStep($: $, e: TurnStepInput, agentId: string, seat: Seat): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  const known = answers.get(agentId)?.turnId === e.turnId ? answers.get(agentId)!.text : undefined
+  const text = known ?? (await runHelper($, agentId, seat))
+  answers.set(agentId, { turnId: e.turnId, text })
+  const base = { turnId: e.turnId, index: e.index, usage: null }
+  // In auto mode only this tool delivers a report; elsewhere it does not exist. If the guess is wrong, the engine asks for one more step.
+  if ((known === undefined) === Boolean(asked.get(agentId)?.isAuto)) {
+    const [name, input] = ['SubagentHandback', { message: text }]
+    yield { kind: 'tool', index: 0, id: `toolu_${e.turnId.replace(/-/g, '')}`, name }
+    yield { kind: 'input', index: 0, json: JSON.stringify(input) }
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+    return { ...base, answer: '', toolUses: [{ name, input }], stopReason: 'tool_use' }
+  }
+  yield { kind: 'text', index: 0, text }
+  yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  return { ...base, answer: text, toolUses: [], stopReason: 'end_turn' }
 }
 
 // ---- Agents that a plain command started, found in the process list ----
@@ -456,8 +527,33 @@ export const register: Register = on => {
 
   on('agent.spawn', async ($, e, next) => {
     const start = await $.clock.now()
+    const seat = seatOf(e.subagentType)
+    const ask = { prompt: e.prompt, isAuto: e.permissionMode === 'auto' }
+    // A follow-up: before its turn begins.
+    if (seat && e.resume) asked.set(e.resume.agentId, ask)
     const made = await next(e)
-    if (made.deny === undefined && made.agentId)
+    if (seat && made.agentId && !e.resume && !answers.has(made.agentId)) asked.set(made.agentId, ask)
+    if (made.deny === undefined && made.agentId && seat) {
+      const old = (await read($, agentsAtom)).find(a => a.id === made.agentId)
+      const before = old?.runDir ? await readMeta($, old.runDir) : undefined
+      await add($, {
+        id: made.agentId,
+        toolUseIds: [e.tool_use_id],
+        ...(e.parentAgentId ? { parentId: e.parentAgentId } : {}),
+        brand: brandOf(seat),
+        name: old?.name || e.description || `${BRAND[brandOf(seat)]} task`,
+        model: taskOf(e.prompt).model || old?.model || '',
+        isBackground: e.background === true,
+        status: 'running',
+        step: 'Working',
+        tokens: 0,
+        start,
+        seen: start,
+        // With its id in the name, no other run's folder can be taken for this one's.
+        brief: old?.brief || slugOf(`${made.agentId.slice(0, 8)} ${e.description}`),
+        rounds: before?.rounds.length ?? 0,
+      }).catch(() => undefined)
+    } else if (made.deny === undefined && made.agentId)
       await add($, {
         id: made.agentId,
         toolUseIds: [e.tool_use_id],
@@ -479,6 +575,8 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
     const id = e.agentId
+    const seat = seatOf((await $.agent.list()).find(a => a.id === id)?.type)
+    if (seat) return yield* helperStep($, e, id, seat)
     const began = await $.clock.now()
     // A step of an ended agent means it was given more work.
     await patch($, id, a => ({ seen: began, step: 'Thinking', ...(isLive(a) ? {} : { status: 'running', start: began, end: undefined }) }))
@@ -491,7 +589,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const line = firstLine(e.answer)
-    if (e.agentId && line) await patch($, e.agentId, () => ({ step: line }))
+    if (e.agentId && line) await patch($, e.agentId, a => (isClaudes(a) ? { step: line } : {}))
     return next(e)
   })
 
@@ -556,7 +654,7 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`agentstrip 0.12.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.13.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
         `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),

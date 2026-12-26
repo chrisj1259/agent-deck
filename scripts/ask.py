@@ -84,6 +84,12 @@ def new_name(seat, brief):
     return time.strftime("%Y%m%d"), f"{time.strftime('%H%M%S')}-{seat}-{slug}-{secrets.token_hex(2)}"
 
 
+def drop_brief(brief):
+    """The strip's own agents (hooks/register.tsx) leave their task here for the launcher, which now has its copy."""
+    if brief.parent == HOME / "briefs":
+        brief.unlink(missing_ok=True)
+
+
 def write_meta(run_dir, meta):
     # In one step, so the strip never reads half a file.
     part = run_dir / "meta.json.part"
@@ -487,6 +493,7 @@ def play(a, meta, run_dir):
     command, result = SEATS[a.seat]
     try:
         shutil.copyfile(a.brief, run_dir / f"r{n}-brief.md")
+        drop_brief(a.brief)
         cwd = done["wrote"] = write_folder(a, meta, run_dir) if a.write else None
         cwd = cwd or meta["cwd"]
         cmd = command(a, meta, run_dir, n, cwd)
