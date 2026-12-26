@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
-import { brandOf, type Seat, seatOf, taskOf } from './helpers'
+import { brandOf, type Seat, seatOf, signedBy, taskOf } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
 import { logoOf } from './makers'
 import {
@@ -261,7 +261,8 @@ async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
     const runDir = /\| run-dir: ([^\]\n]+)\]\s*$/.exec(out)?.[1]
     if (runDir) await patch($, agentId, () => ({ runDir: runDir.replace(/\\/g, '/') }))
     if (code !== 0) out = `${errors.trim()}\n${out.trim()}`.trim()
-    return out.trim() || 'It gave no answer.'
+    // The folder is for a follow-up by command. This agent is asked again by itself.
+    return out.trim().replace(/ \| run-dir: [^\]\n]+(?=\]$)/, '') || 'It gave no answer.'
   } catch (err) {
     return (out = `It could not be started: ${err}`)
   } finally {
@@ -980,6 +981,35 @@ export const register: Register = on => {
   })
 
   // ---- The row in the chat ----
+
+  // The app shows a helper's whole report as a card, although Claude tells what matters in it. One line, until it is pressed.
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || e.props.isExpanded || !e.props.from) return next(e)
+    const by = signedBy(e.props.text)
+    if (!by) return next(e)
+    const id = `report-${e.requestId}`
+    const isOpen = (await read($, openAtom)).includes(id)
+    const { Box, Text, Button, Svg } = $.ui.resolve(e)
+    // Its name is what Claude called the task, or only the agent's type.
+    // In auto mode the text begins with Claude Code's note that no safety review saw it. The line keeps that, in two words.
+    const [, note, answer = ''] = /^(Note: [^\n]*classifier[^\n]*\n)?([\s\S]*)$/.exec(e.props.text) ?? []
+    const name = seatOf(e.props.from.name) ? by.model || BRAND[by.brand] : e.props.from.name
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Button key={id} plain label={`${isOpen ? 'Hide' : 'Show'} the report: ${name}`} onPress={() => toggle($, id)}>
+          <Box flexDirection="row" gap={1} alignItems="center" width="100%">
+            <Svg source={logoOf(by)} alt={by.model || BRAND[by.brand]} width={16} height={16} />
+            <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{name}</Text></Box>
+            <Box flexGrow={1} flexShrink={100} minWidth={0}>
+              <Text size="footnote" dimColor wrap="truncate-end">{isOpen ? '' : firstLine(answer)}</Text>
+            </Box>
+            <Box flexShrink={0}><Text size="footnote" dimColor>{isOpen ? 'Hide' : note ? 'Not reviewed' : 'Report'}</Text></Box>
+          </Box>
+        </Button>
+        {isOpen ? await next(e) : null}
+      </Box>
+    )
+  })
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.surface !== 'desktop' || e.props.isExpanded) return next(e)
