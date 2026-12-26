@@ -50,6 +50,7 @@ For a second opinion, leave out your own view and any other helper's: a model th
 ```
 
 - Without `--cwd` it works in the session's folder.
+- `--write` and `--network` may be refused with a note to use the command below, which asks the user first. Do that, and do not work around it.
 - **To follow up, use SendMessage** to the same agent. Give `--write` again on the first line if it should go on building.
 - In auto mode the report comes with a note that the safety review was unavailable. That is expected: the answer is another company's, and Claude's review did not see it. Check it as in step 3.
 - If it replies that agentstrip did not reach the helper, or the agent type is missing, use the command below.

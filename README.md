@@ -191,7 +191,7 @@ The strip makes no network calls of its own and sends nothing anywhere. On your 
 - remembers the last 200 commands Claude ran, in memory and for this session only, to tell which one started an agent;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
 
-The strip's mod answers for its own four agent types: it hands the task to a launcher below and gives back what that prints. The task passes through `~/.agentstrip/briefs`, where the launcher removes it once it has its copy. Starting one asks what Claude Code asks for any subagent, not for a command; a deny rule for the launcher's command still holds.
+The strip's mod answers for its own four agent types: it hands the task to a launcher below and gives back what that prints. The task passes through `~/.agentstrip/briefs`, where the launcher removes it once it has its copy. Starting one asks what Claude Code asks for any subagent, not for a command; a deny rule for the launcher's command still holds, and outside auto mode one that may write or use the network needs a rule that allows that command.
 
 The launcher for Codex, Gemini, Claude and local models, `scripts/ask.py`, runs only when an agent asks another one. It:
 

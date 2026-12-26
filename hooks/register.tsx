@@ -204,16 +204,17 @@ async function pollGuests($: $, now: number) {
       if (runDir !== a.runDir || seen !== a.seen || model !== a.model || step !== a.step) await patch($, a.id, () => ({ runDir, seen, model, step }))
       continue
     }
-    const status = isDead || (a.isStopping && !round?.ok) ? 'stopped' : round?.ok ? 'done' : 'failed'
+    // The app's own Stop reaches the launcher without a word to this strip.
+    const status = isDead || (!round?.ok && (a.isStopping || round?.error === 'It was stopped')) ? 'stopped' : round?.ok ? 'done' : 'failed'
     const answer = round?.ok ? (await $.fs.read(`${runDir}/r${(a.rounds ?? 0) + 1}-answer.md`).catch(() => '')).replace(/[#*`\s]+/g, ' ').trim().slice(0, 500) : ''
     const step = a.isStopping && status === 'stopped' ? a.step : isDead ? 'Ended early' : round?.ok ? answer || 'Answer ready' : runError(round?.error)
-    // A follow-up round may report its whole conversation's tokens again, so only a first round's count is sure.
-    const use = a.rounds === 0 ? round?.usage : undefined
+    // A follow-up round may report its whole conversation's tokens again, so only a first round's count is sure. Pi reports each round alone.
+    const use = a.rounds === 0 || a.brand === 'local' ? round?.usage : undefined
     const spent = Number(use?.output_tokens) || 0
     // Codex counts reused text inside its input. Gemini reports it apart, so there is nothing to take off.
     const input = Math.max(0, (Number(use?.input_tokens) || 0) - (Number(use?.cached_input_tokens) || 0))
     const cost = typeof round?.cost === 'number' ? { cost: round.cost } : {}
-    await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input, ...cost }))
+    await patch($, a.id, x => ({ runDir, seen, model, status, step, end: now, tokens: x.tokens + spent, input: (x.input ?? 0) + input, ...cost }))
     announce($, [{ ...a, status }])
   }
 }
@@ -242,13 +243,16 @@ async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
     // Used once: an old question must never be asked again as if it were the new one.
     asked.set(agentId, { isAuto: asked.get(agentId)?.isAuto ?? false })
     const { options, brief } = taskOf(prompt)
-    if (seat === 'openrouter' && (answers.has(agentId) || row?.runDir)) return 'An OpenRouter run has one round. Start a new agent, with all it needs in the prompt.'
+    if (seat === 'openrouter' && (answers.has(agentId) || row?.runDir)) return (out = 'An OpenRouter run has one round. Start a new agent, with all it needs in the prompt.')
     await $.fs.write(file, brief)
     const argv = [isWindows($) ? 'python' : 'python3', `${$.plugin.root}/scripts/${seat === 'openrouter' ? 'openrouter' : 'ask'}.py`, ...(seat === 'openrouter' ? [] : [seat]),
       ...options, '--brief', file, ...(row?.runDir && !options.some(o => o.startsWith('--run-dir')) ? ['--run-dir', row.runDir] : [])]
     // A deny rule of the person's for this command holds here too.
     const verdict = await $.tool.check({ tool: 'Bash', input: { command: argv.map(a => (/^[\w./:=-]+$/.test(a) ? a : JSON.stringify(a))).join(' ') } })
     if (verdict.decision === 'deny') return (out = `Not started: ${verdict.reason ?? 'your permission rules deny the command'}`)
+    // Reading is what any subagent may do. For more, the person is asked, and only a command can ask them; auto mode has reviewed the prompt.
+    if (verdict.decision !== 'allow' && !asked.get(agentId)?.isAuto && options.some(o => /^--(write|network)/.test(o)))
+      return (out = 'Not started: --write and --network need the user\'s OK. Run the same with the ask.py command, which asks for it.')
     const run = $.process.spawn({ argv })
     let errors = ''
     for await (const piece of run) piece.stream === 'stderr' ? (errors += piece.text) : (out += piece.text)
@@ -263,9 +267,10 @@ async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
   } finally {
     // The launcher removes it once copied. This is for one that never got that far.
     await $.fs.remove(file).catch(() => undefined)
-    // Without a run folder nothing else can end the row.
+    // A round the launcher did not record is one the poll cannot end.
     const now = await $.clock.now().catch(() => 0)
-    if (code !== 0 && row) await patch($, agentId, a => (a.runDir || !isLive(a) ? {} : { status: 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
+    const kept = code !== 0 && row?.runDir ? await readMeta($, row.runDir) : undefined
+    if (code !== 0 && row) await patch($, agentId, a => ((a.runDir && (kept?.rounds.length ?? 1) > (a.rounds ?? 0)) || !isLive(a) ? {} : { status: 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
   }
 }
 

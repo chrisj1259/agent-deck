@@ -524,6 +524,40 @@ test('a local run is found in its own folder, shows its model and step, and brin
   expect(await usageText($)).toBe('Local | 1 agent · 6.0k in · 198 out | Unload model')
 })
 
+test('a helper agent keeps one row over its rounds: tokens add up, and a Stop from the app is no failure', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'abcdefgh123' }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('fs.list', (_, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/runs/20261223') ? [{ name: '110324-pi-abcdefgh-word-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] }) as never)
+  const rounds: unknown[] = []
+  on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 pi', stderr: '' } }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? JSON.stringify({ model: 'qwen4', rounds }) : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'PLUM' : '' }))
+  await $.session.start(START)
+  const ask = (more = {}) => $.agent.spawn({ tool_use_id: 't1', prompt: 'Go', description: 'Word', subagentType: 'agentstrip:pi', background: true, ...more } as never)
+  const usage = { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 10 }
+  await ask()
+  rounds.push({ ok: true, model: 'qwen4', usage })
+  await clock.advance(3000)
+  await ask({ resume: { agentId: 'abcdefgh123' } })
+  rounds.push({ ok: true, model: 'qwen4', usage })
+  await clock.advance(3000)
+  expect(await usageText($)).toBe('Local | 1 agent · 4.0k in · 20 out | Unload model')
+  await ask({ resume: { agentId: 'abcdefgh123' } })
+  rounds.push({ ok: false, model: 'qwen4', error: 'It was stopped' })
+  await clock.advance(3000)
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
+  const all = (await pane.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+  await pane.unmount()
+  expect(all).toMatch(/Stopped/)
+  expect(all.includes('Failed')).toBe(false)
+})
+
 test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const clock = mock.clock(on, { now: 1_000_000 })
@@ -878,6 +912,15 @@ test('another program answers a helper agent, Claude\'s model never does', async
   code = 1
   await ask('Again', { resume })
   expect((await step('two', 0)).toolUses[0]!.input).toEqual({ message: 'ask.py: it broke' })
+  // What may write needs an allow rule, unless auto mode reviewed the prompt.
+  decision = 'ask'
+  argv = []
+  await ask('--write auto\nBuild', { resume, permissionMode: 'default' })
+  expect((await step('write', 0)).answer).toMatch(/^Not started: --write/)
+  expect(argv.length).toBe(0)
+  await ask('--write auto\nBuild', { resume })
+  await step('write-auto', 0)
+  expect(argv.includes('--write')).toBe(true)
   // A deny rule for the command holds, though no Bash call is made.
   decision = 'deny'
   argv = []
