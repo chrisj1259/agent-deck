@@ -49,6 +49,7 @@ If the path above still starts with a `$`, use `<the folder of this SKILL.md>/..
 
 - Write the helper's name and both paths out in full, and call `python3` directly, not from a script of your own: agentstrip finds the run that way.
 - Run it in the background (in Claude Code `run_in_background: true`, with a short `description`, which becomes the row's name) and work on your own part. A review takes minutes.
+- For a quick question or second opinion that needs no files, use `--no-files` instead of `--cwd`, and paste any needed text into the brief. The helper starts in an empty folder, and follow-ups stay that way.
 - `--read <folder>` lets it read one more folder. Pass `--model` only when the user or their rules name one. Raise `--effort` only for a hard problem with several possible causes; it uses more quota.
 - **If you work in a sandbox yourself** (Codex, or a local model run by Codex), the helper needs the network and its own files in your home folder. Ask for approval to run this one command outside the sandbox. If you cannot, tell the user.
 
