@@ -40,7 +40,9 @@ elif me == "pi":
         wrote = True
     except OSError:
         wrote = False
-    report = {"args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENTSTRIP_GUEST"), "brief": brief,
+    import subprocess
+    services = bool(subprocess.run(["/usr/bin/lsappinfo", "list"], capture_output=True).stdout)
+    report = {"services": services, "args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENTSTRIP_GUEST"), "brief": brief,
         "pi_dir": folder, "models": json.load(open(os.path.join(folder, "models.json"))),
         "no_proxy": os.environ.get("NO_PROXY"), "bin": os.path.islink(os.path.join(folder, "bin")), "wrote": wrote}
     said = json.dumps(report)
@@ -91,7 +93,8 @@ def main():
         (home / ".pi/agent/models.json").write_text(json.dumps({"providers": {
             "cloud": {"baseUrl": "https://api.example.com/v1", "api": "openai-completions", "apiKey": cloud_key, "models": [{"id": "cloud-model"}]},
             "local": {"baseUrl": "http://127.0.0.1:1234/v1", "api": "openai-completions", "apiKey": "local-key",
-                      "models": [{"id": "local-model"}, {"id": "org/model"}]}}}))
+                      "models": [{"id": "local-model"}, {"id": "org/model"}, {"id": "far", "baseUrl": "https://api.example.com/v1"}]},
+            "second": {"baseUrl": "http://127.0.0.1:1235/v1", "api": "openai-completions", "models": [{"id": "local-model"}]}}}))
         (home / ".pi/agent/settings.json").write_text(json.dumps(
             {"defaultProvider": "local", "defaultModel": "local-model", "defaultThinkingLevel": "medium"}))
         for name in ("codex", "agy", "claude", "pi"):
@@ -210,6 +213,7 @@ def main():
             assert "-pi-my-plan-" in run.name and told["guest"] == "1" and Path(told["cwd"]) == project and told["brief"] == "hi", told
             assert Path(told["pi_dir"]) == run / "pi" and told["bin"] is True and told["no_proxy"] == "*"
             assert told["models"]["providers"].keys() == {"local"} and cloud_key not in json.dumps(told)
+            assert told["services"] is False, "a command could reach macOS services, and leave the sandbox through them"
             assert told["wrote"] is False and not (project / "pi-wrote.txt").exists()
             args = told["args"]
             assert args[args.index("--model") + 1] == "local/local-model" and args[args.index("--thinking") + 1] == "medium"
@@ -230,6 +234,10 @@ def main():
             check(0, "| note: The answer was cut off |", "pi", text="LENGTH")
             # Failures: Pi exits 0, so its events decide; the copied config always goes.
             check(2, "only runs models on this computer", "pi", "--model", "cloud/cloud-model")
+            check(2, "only runs models on this computer", "pi", "--model", "far")
+            _, run = check(0, "[pi | model: local-model", "pi", "--model", "second/local-model")
+            told, _ = check(0, "", "pi", "--run-dir", run)
+            assert told["models"]["providers"].keys() == {"second"}, "a follow-up moved to another provider"
             check(2, "Usable local ids: local-model, org/model", "pi", "--model", "nope")
             check(2, "Add the model server to Pi's models.json", "pi", PI_CODING_AGENT_DIR=str(home / "no-pi"))
             before = len(list(runs.glob("*/*")))

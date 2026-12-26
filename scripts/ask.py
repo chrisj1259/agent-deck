@@ -384,7 +384,8 @@ def pi_model(wanted):
             continue
         for m in provider.get("models") or []:
             if isinstance(m, dict) and str(m.get("id")) == target:
-                found = name, provider
+                # Pi prefers a model's own address to its provider's.
+                found = name, provider, str(m.get("baseUrl") or provider.get("baseUrl") or "")
                 break
         if found:
             break
@@ -401,9 +402,9 @@ def pi_model(wanted):
                 usable += [str(m["id"]) for m in provider.get("models") or [] if isinstance(m, dict) and m.get("id")]
         usable = list(dict.fromkeys(usable))
         raise Failed(f"Pi has no model {target}" + (f". Usable local ids: {', '.join(usable)}" if usable else ""), 2)
-    name, provider = found
+    name, provider, url = found
     try:
-        parts = urlsplit(str(provider.get("baseUrl") or ""))
+        parts = urlsplit(url)
         host = parts.hostname
     except ValueError:
         parts, host = None, None
@@ -416,17 +417,21 @@ def pi_model(wanted):
 
 def pi(a, meta, run_dir, n, cwd):
     home, started = pi_home(), program("pi")
-    name, provider, model, parts = pi_model(meta["model"])
+    # A follow-up stays with its provider: another one may list the same id.
+    kept = meta.get("provider") if meta["session"] and not a.model else None
+    name, provider, model, parts = pi_model(f"{kept}/{meta['model']}" if kept else meta["model"])
     config = run_dir / "pi"
     config.mkdir(parents=True, exist_ok=True)
     (config / "models.json").write_text(json.dumps({"providers": {name: provider}}, indent=1), encoding="utf-8")
     link = config / "bin"
     if (home / "bin").exists() and not link.exists() and not link.is_symlink():
         os.symlink(str(home / "bin"), str(link))
-    meta["model"] = model
+    meta["provider"], meta["model"] = name, model
     thinking = a.effort or pi_settings(home).get("defaultThinkingLevel")
     port = parts.port or (443 if parts.scheme == "https" else 80)
+    # Without the second line a command could have macOS start an app outside the sandbox, as `open` does.
     profile = ("(version 1)(allow default)(deny file-write*)"
+               "(deny mach-lookup)(deny appleevent-send)(deny job-creation)"
                f"(allow file-write* (subpath {json.dumps(str(config.resolve()))}) (literal \"/dev/null\") (literal \"/dev/tty\"))"
                "(deny network*)"
                f"(allow network-outbound (remote ip \"localhost:{port}\"))")

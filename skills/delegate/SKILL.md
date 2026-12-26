@@ -19,7 +19,7 @@ Use one helper. Use two only when the user asks, or suggest it for a decision th
 
 | Helper | Good at | Know this | Start it with |
 | --- | --- | --- | --- |
-| **Codex** | Code review, hard bugs, building and testing | Searches the project and reads git by itself. The only one here that can run commands | `ask.py codex` |
+| **Codex** | Code review, hard bugs, building and testing | Searches the project and reads git by itself. The only one here that can run commands and build with them | `ask.py codex` |
 | **Gemini** | A second opinion on a plan, design or text; web research | Cannot search, list folders or run anything: give the full path of every file, and paste in diffs and output. Its weekly quota can be small; `agy usage` shows it without using any. Put pasted material first and the question last, and say how much detail you want | `ask.py gemini` |
 | **Claude** | Wide searches, careful writing, parallel parts | Through `ask.py` it can search files, but not run commands or git. The Agent tool's own agents have the tools and permissions of your session | In Claude Code: the Agent tool, never `ask.py`. Elsewhere: `ask.py claude` |
 | **Local model** | Small reading jobs: summarize, find, explain | Runs through Pi on this Mac, macOS only. Slower and weaker: ask one question with few instructions, have it quote the line it relies on, and check the answer. It can search and run read-only commands, has no web and cannot build. See [Local model](#local-model) | `ask.py pi` |
@@ -91,6 +91,7 @@ Give each writer its own files, and do not edit the same ones meanwhile. When it
 `ask.py pi` uses the default model of the user's Pi settings; pass `--model <id>` only when the user names one. It works only for models on this computer.
 
 - **Before the first run,** check that the model is loaded: `lms ps` for LM Studio (`lms` may only be in `~/.lmstudio/bin`), `ollama ps` for Ollama. If it is not, or the server is off, ask the user before you start it: say which model, and that it can take a lot of memory. LM Studio may load it by itself as soon as you run. Ask at most once per session, and never download a model.
+- **Keep it small.** A broad job can run for many minutes and end without an answer. Give it a few statements or one file, and `--effort off` for simple checks.
 - **After a no, or if Pi is missing:** do the task yourself if a local model was your own idea. If the user asked for one, say what is missing and ask first.
 - **To free the memory** when the user wants that: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/free.py"`, or in Claude Code tell them about `/strip free`. LM Studio only. Not unasked: other programs may use the same model.
 - **It does not keep anything from the company that runs you:** you write the task and read the answer. If the user wants that, tell them.
@@ -99,7 +100,7 @@ Give each writer its own files, and do not edit the same ones meanwhile. When it
 ## When it fails
 
 - Say which helper failed and why. **Never switch to another model without asking**: it costs the user something else, and may not be allowed to see the same things.
-- **A `note` in the last line** says that some of its calls failed or its commands could not start. The helper may have answered without seeing the files, so check that before you use the answer.
+- **A `note` in the last line** says that the answer was cut off, or that some of its calls failed or its commands could not start. The helper may have answered without seeing the files, so check that before you use the answer.
 - **Quota reached:** say when it resets. Do not try again.
 - **Exit 6:** the program is not installed. **Not signed in:** the user signs in themselves.
 - **Exit 2:** the message says what to change. Do not work around a refused folder.
