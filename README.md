@@ -73,7 +73,9 @@ For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
 Have Codex review the API, and ask Gemini for a second opinion on the plan.
 ```
 
-Each run is a real subagent of Claude Code, so the app counts it, shows it and can stop it like its own, and it gets its own row in the strip. The other program does the work: no Claude model runs in it, so it costs no Claude tokens beyond the task and the answer. In auto mode Claude Code notes that its safety review did not see such an answer. In the terminal the report itself is not shown in the chat: Claude reads it and tells you what matters, and the strip keeps the start of the answer. In auto mode the desktop app shows it as a card of its own, which a mod cannot remove.
+Each run is a real subagent of Claude Code, so the app counts it, shows it and can stop it like its own, and it gets its own row in the strip. The other program does the work: no Claude model runs in it, so it costs no Claude tokens beyond the task and the answer. In auto mode Claude Code notes that its safety review did not see such an answer. In the terminal the report itself is not shown in the chat: Claude reads it and tells you what matters, and the strip keeps the start of the answer. In auto mode the desktop app shows it as a card of its own, which a mod cannot remove, and says that the safety review was unavailable.
+
+To lose both, start Claude Code with `CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK` set to `1`, for example under `env` in `~/.claude/settings.json`. Every subagent then ends with plain text, and auto mode reviews that with a request of its own, which also works for these agents: in our test on 2.1.358 it cleared a harmless answer and flagged a harmful one. Anthropic does not document this variable, so an update can change or remove it.
 
 An agent that Claude starts some other way, such as a plain `codex exec`, `agy -p`, `gemini -p` or `claude -p`, also inside a script or in the background, still gets a row with its time and Stop. Its steps, answer and tokens are not known then. Agents you start yourself in another window are not shown. Other providers are not supported yet.
 
@@ -196,7 +198,7 @@ The strip's mod answers for its own four agent types: it hands the task to a lau
 The launcher for Codex, Gemini, Claude and local models, `scripts/ask.py`, runs only when an agent asks another one. It:
 
 - starts that provider's own tool under your sign-in, so the task and what the helper reads go to that provider;
-- limits it with that tool's own switches. Codex can read any file you can, also outside the project; Gemini and Claude only the folders they are given;
+- limits it with that tool's own switches. Gemini and Claude can read only the folders they are given. On macOS, Codex's commands can read the system's files, but beyond those only the folders it is given, a worktree's git history, tools such as `~/.nvm` and `~/.pyenv`, and `/tmp`. They can still see whether a file exists. On Windows, Codex can still read any file you can;
 - keeps each conversation in `~/.agentstrip/runs`, and what helpers build in `~/.agentstrip/out`, until you delete them.
 
 For a local model, `scripts/ask.py` starts Pi in a macOS sandbox. It:

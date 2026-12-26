@@ -875,6 +875,8 @@ test('another program answers a helper agent, Claude\'s model never does', async
   on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'abcdefgh123' }))
   on('agent.list', () => ({ value: [{ id: 'abcdefgh123', type: 'agentstrip:pi', status: 'running' }] }) as never)
   on('session.messages', () => ({ value: [{ role: 'user', text: '--effort off\nFind it.', toolUses: [] }] }) as never)
+  let handback: string | undefined
+  on('env.get', () => ({ value: handback }) as never)
   let decision = 'allow'
   on('tool.check', () => ({ decision, reason: 'a rule says no' }) as never)
   let argv: readonly string[] = []
@@ -908,6 +910,13 @@ test('another program answers a helper agent, Claude\'s model never does', async
   expect((await step('next', 0)).answer).toMatch(/^Found/)
   expect(argv.slice(-2).join(' ')).toBe('--run-dir /r/one')
   expect(written.at(-1)).toBe('abcdefgh-find-it.md|And now?')
+  // With the report tool turned off, auto mode takes the plain text too.
+  handback = '1'
+  await ask('And now?', { resume })
+  expect((await step('off', 0)).answer).toMatch(/^Found/)
+  handback = undefined
+  await ask('And now?', { resume, permissionMode: 'default' })
+  await step('back', 0)
   expect((await step('lost', 0)).answer).toBe('The follow-up did not arrive. Send it again.')
   code = 1
   await ask('Again', { resume })
