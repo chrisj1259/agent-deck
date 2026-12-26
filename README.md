@@ -215,7 +215,7 @@ The OpenRouter launcher, `scripts/openrouter.py`, runs only when Claude hands a 
 - `scripts/ask.py` was tested live on macOS with Codex 0.180.0 and Claude. With Gemini only a refused run was tested live, because the quota was used up. As main agents, Antigravity and local models are untested.
 - On Windows, Codex reads and builds through `scripts/ask.py` from a normal desktop session. Over SSH it answers but could not run any command, with or without this launcher.
 - Local models: macOS only, no editing. Tested live only with Pi 1.12.0, LM Studio and Qwen4 35B. A plain `pi` command gets no row of its own, since macOS shows only its name.
-- OpenRouter: macOS only, one round per run, no editing. Tested on Codex 0.180.0 with a stand-in server, not yet with a real key. Which model answered and what it cost are read from Codex's own log, so a Codex update can break those two; the row then shows the model you asked for.
+- OpenRouter: macOS only, one round per run, no editing. Tested on Codex 0.180.0 with a stand-in server, and live with one small DeepSeek task. Which model answered and what it cost are read from Codex's own log, so a Codex update can break those two; the row then shows the model you asked for.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
