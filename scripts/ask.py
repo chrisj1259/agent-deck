@@ -214,7 +214,9 @@ def codex(a, meta, run_dir, n, cwd):
     cmd = [*program("codex"), "exec", *(["resume", meta["session"]] if meta["session"] else ["-C", cwd]),
            "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-o", str(run_dir / f"r{n}-answer.md")]
     # `resume` has no -s, and would fall back to another sandbox.
-    for value in (f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
+    # Newer models get `spawn_agent` despite `--disable multi_agent`. A conversation that began with it still lists it
+    # after this, but the call is refused.
+    for value in ("agents.enabled=false", f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
                   *(['web_search="live"'] if blind else []),
                   f'shell_environment_policy.set={{{GUEST}="1"}}', "sandbox_workspace_write.writable_roots=[]",
                   f"sandbox_workspace_write.network_access={text(a.network)}",
