@@ -110,7 +110,7 @@ def main():
         assert meta["model"] == "ready" and meta["rounds"][0]["usage"]["output_tokens"] == 20
         got = json.loads(out.split("\n\n[local")[0])
         assert got["key"] == KEY and got["proxy"] is None and not Path(got["home"]).exists()
-        assert "read-only" in got["args"] and "model_context_window=32768" in got["args"] and KEY not in str(got["args"])
+        assert "read-only" in got["args"] and "model_context_window=32768" in got["args"] and "agents.enabled=false" in got["args"] and KEY not in str(got["args"])
         assert not any(KEY in p.read_text() for p in newest().iterdir() if p.name != "r1-answer.md")
 
         check(3, "server is off", url="http://127.0.0.1:9/v1")

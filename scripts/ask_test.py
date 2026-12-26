@@ -97,6 +97,7 @@ def main():
             assert again == run and "s1" in told["args"] and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
             if seat == "codex":
                 assert 'sandbox_mode="read-only"' in told["args"] and {"--ignore-user-config", "--ignore-rules"} <= set(told["args"])
+                assert "agents.enabled=false" in told["args"]
                 assert told["args"][told["args"].index("-m") + 1] == "gpt-x" and told["args"][told["args"].index("--effort") + 1] == "low"
             elif seat == "gemini":
                 assert {"write_file(*)", "command(*)", "mcp(*)"} <= set(told["deny"]) and "1 of its tool calls" in last(run)["rounds"][1]["note"]
@@ -155,6 +156,7 @@ def main():
                     assert {"shell_tool", "view_image", "image_generation"} <= off, off
                     assert {'shell_environment_policy.inherit="none"', 'web_search="live"', 'sandbox_mode="read-only"'} <= set(told["args"])
                     assert 'shell_environment_policy.inherit="core"' not in told["args"]
+                    assert "agents.enabled=false" in told["args"]
                 else:
                     assert not any(project.as_posix() in rule for rule in told["allow"]), told["allow"]
             for flag in (["--read", home / "apart"], ["--write", "auto"], ["--network"]):

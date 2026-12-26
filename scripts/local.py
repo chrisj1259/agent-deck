@@ -272,7 +272,8 @@ def run_codex(codex, run_dir, cwd, url, key, model, context, timeout):
     provider = f'{{name="Local",base_url={text(url)},wire_api="responses"' + (f',env_key="{KEY_ENV}"' if key else "") + "}"
     cmd = [codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
            "-s", "read-only", "-C", str(cwd), "--web-search", "disabled", "-m", model, "-o", str(run_dir / "r1-answer.md")]
-    for value in ('approval_policy="never"', "analytics.enabled=false", "check_for_update_on_startup=false",
+    # `agents.enabled`: models in Codex's own list get `spawn_agent` despite `--disable multi_agent`.
+    for value in ("agents.enabled=false", 'approval_policy="never"', "analytics.enabled=false", "check_for_update_on_startup=false",
                   'shell_environment_policy.inherit="core"', 'model_provider="local"', f"model_providers.local={provider}",
                   *([f"model_context_window={int(context)}"] if context else [])):
         cmd += ["-c", value]
