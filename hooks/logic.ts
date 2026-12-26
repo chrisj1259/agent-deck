@@ -81,18 +81,18 @@ export const price = (usd: number) => (usd < 0.01 ? 'under $0.01' : `about $${us
 /** A Claude agent that only passes a question on to Codex: its tokens are Claude's. */
 export const isRelay = (a: Spent) => a.brand === 'codex' && isClaudes(a)
 
-export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local' } as const
+export const BRAND = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini', local: 'Local', openrouter: 'OpenRouter' } as const
 
-/** Who ran it. Local models share one brand, so a local run goes by its model. A relay's model is Claude's, not Codex's. */
+/** Who ran it. Local models share one brand, as do OpenRouter's, so such a run goes by its model. A relay's model is Claude's, not Codex's. */
 export const whoOf = (a: Agent) =>
   a.brand === 'claude' ? modelName(a.model) || BRAND.claude
   : a.brand === 'codex' && a.model && !isRelay(a) ? `${BRAND.codex} ${a.model}`
-  : (a.brand === 'local' && a.model) || BRAND[a.brand]
+  : ((a.brand === 'local' || a.brand === 'openrouter') && a.model) || BRAND[a.brand]
 
 /** How Claude reached a run outside Claude Code. */
 export const askedLine = (a: Agent) =>
   a.pid ? `It was started by a plain command, so its steps, answer and tokens are not known here.${a.model ? ` Model: ${a.model}.` : ''}`
-  : a.rounds === undefined ? '' : `Claude asked it${a.brand === 'local' ? ' on your local model server' : ''}.${a.model ? ` Model: ${a.model}.` : ''}`
+  : a.rounds === undefined ? '' : `Claude asked it${a.brand === 'local' ? ' on your local model server' : a.brand === 'openrouter' ? ' on OpenRouter' : ''}.${a.model ? ` Model: ${a.model}.` : ''}`
 
 /** What the strip offers for the local model's memory: nothing while it works, and again a minute after it was freed, since anything may have loaded it since. */
 export const memoryOf = (list: readonly Agent[], freed: number, now: number) => {
@@ -107,11 +107,11 @@ export function usageOf(all: readonly Spent[]) {
     const usd = sum(a => a.cost ?? 0)
     return [flow(sum(a => a.tokens), sum(a => a.input ?? 0)), usd ? price(usd) : ''].filter(Boolean).join(' · ')
   }
-  return (['claude', 'codex', 'antigravity', 'local'] as const).flatMap(brand => {
+  return (['claude', 'codex', 'antigravity', 'local', 'openrouter'] as const).flatMap(brand => {
     const rows = all.filter(a => a.brand === brand)
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
-    // ask.py and local.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
+    // ask.py and openrouter.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
     const isPartial = rows.some(a => a.pid || (brand !== 'claude' && (isRelay(a) || !a.tokens)))
     return [{
       brand,
@@ -171,9 +171,19 @@ export function guestStep(log: string): string | undefined {
   for (const line of log.trimEnd().split('\n').reverse()) {
     let e
     try {
-      e = JSON.parse(line) as { step_update?: { step_type?: string; state?: string; tool_name?: string }; item?: { type?: string } }
+      e = JSON.parse(line) as { step_update?: { step_type?: string; state?: string; tool_name?: string }; item?: { type?: string }; type?: string; toolName?: string; assistantMessageEvent?: { type?: string } }
     } catch {
       continue // The first line of a tail is usually cut.
+    }
+    const turn = e.assistantMessageEvent?.type
+    if (e.type === 'tool_execution_start' || e.type === 'tool_execution_update' || e.type === 'tool_execution_end') {
+      const tool = e.toolName ?? ''
+      return tool === 'bash' ? 'Running a command' : /^(read|grep|find|ls)$/.test(tool) ? 'Reading files' : 'Thinking'
+    }
+    if (e.type === 'message_update' && turn) {
+      if (turn.startsWith('text_')) return 'Writing its answer'
+      if (turn.startsWith('thinking_') || turn.startsWith('toolcall_')) return 'Thinking'
+      continue
     }
     const kind = e.step_update?.step_type === 'tool' ? e.step_update.tool_name : (e.step_update?.step_type ?? e.item?.type)
     if (!kind) continue
@@ -245,14 +255,17 @@ export const isGuest = (command: string, runDir: string) => {
   const plain = command.replace(/\\/g, '/')
   // Both guests are started with a file inside it. The closing slash keeps out a folder whose name only begins the same.
   if (/^[A-Za-z]:/.test(runDir)) return plain.toLowerCase().includes(`${runDir.replace(/\/+$/, '').toLowerCase()}/`)
-  return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command)
+  return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command) || command.trim() === 'pi'
 }
 
+/** A run folder is named after the brief's file, cut the same way as in scripts/ask.py. */
+export const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+
 /** The names a run folder can hold for each brand. */
-const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'local' } as const
+const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'pi', openrouter: 'openrouter' } as const
 
 /**
- * The guests a shell command starts through this repo's scripts/ask.py or scripts/local.py.
+ * The guests a shell command starts through this repo's scripts/ask.py or scripts/openrouter.py.
  */
 export function guestsOf(typed: string) {
   // A command split over lines with \ (or ` in PowerShell) is one command.
@@ -262,15 +275,17 @@ export function guestsOf(typed: string) {
     const m = new RegExp(`--${flag}[= ]+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(args)
     return m?.[1] ?? m?.[2] ?? m?.[3]
   }
-  const asked = command.includes('ask.py') ? [...command.matchAll(/\b(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
-  const local = [...command.matchAll(/\b(local)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
-  return [...asked, ...local].map(([, seat, args]) => {
+  const asked = command.includes('ask.py') ? [...command.matchAll(/(?<=\s["']?)(codex|gemini|pi)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
+  const openrouter = [...command.matchAll(/\b(openrouter)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
+  return [...asked, ...openrouter].map(([, seat, args]) => {
     const dir = value(args!, 'run-dir')
     const file = (value(args!, 'brief') ?? '').split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '')
+    // Only OpenRouter's is read: it draws the maker's logo before the run has written anything.
+    const model = seat === 'openrouter' ? value(args!, 'model') : undefined
     return {
-      brand: seat === 'gemini' ? 'antigravity' as const : seat as 'codex' | 'local',
-      // A run folder is named after the brief, cut the same way.
-      brief: file.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40),
+      brand: seat === 'gemini' ? 'antigravity' as const : seat === 'pi' ? 'local' as const : seat as 'codex' | 'openrouter',
+      model: model && !model.includes('$') ? model : '',
+      brief: slugOf(file),
       // A path with a shell variable in it cannot be read from here.
       runDir: dir && /^(\/|[A-Za-z]:)/.test(dir) && !dir.includes('$') ? plainPath(dir) : undefined,
     }

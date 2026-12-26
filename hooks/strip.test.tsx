@@ -1,8 +1,11 @@
-import type { AgentInfo } from 'claude-code'
+import type { AgentInfo, TurnStepResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import type { Agent, HandOff } from '../types'
+import { LOGO } from './icons'
+import { logoOf, MAKER } from './makers'
+import { isReport, seatOf, taskOf, whyCut } from './helpers'
 import { askedLine, duration, flow, guestStep, grouped, guestsOf, handOffTotal, homeOf, isCutOff, isGuest, isQuiet, isRunOf, limitsOf, lineOf, memoryOf, merge, modelName, movedLine, runError, sizeOf, timeOf, tokens, usageOf, whenOf, whoOf } from './logic'
 import { agentOf, type Call, processesOf, straysOf, treeOf } from './scan'
 
@@ -60,6 +63,29 @@ test('a guest log tells its step, past a cut first line', () => {
   expect(guestStep(`${tool}\n{"step_update":{"step_type":"agent_response"}}`)).toBe('Writing its answer')
   expect(guestStep('{"type":"item.started","item":{"type":"command_execution"}}')).toBe('Running a command')
   expect(guestStep('')).toBe(undefined)
+})
+
+test('a Pi log tells its step from its own lines', () => {
+  const at = (line: object) => guestStep(JSON.stringify(line))
+  expect(at({ type: 'tool_execution_start', toolCallId: '1', toolName: 'bash', args: { command: 'ls' } })).toBe('Running a command')
+  expect(at({ type: 'tool_execution_update', toolName: 'grep' })).toBe('Reading files')
+  expect(at({ type: 'tool_execution_end', toolName: 'read' })).toBe('Reading files')
+  for (const toolName of ['find', 'ls']) expect(at({ type: 'tool_execution_start', toolName })).toBe('Reading files')
+  for (const kind of ['text_start', 'text_delta', 'text_end'])
+    expect(at({ type: 'message_update', usage: {}, assistantMessageEvent: { type: kind } })).toBe('Writing its answer')
+  for (const kind of ['thinking_start', 'thinking_delta', 'thinking_end', 'toolcall_start', 'toolcall_delta', 'toolcall_end'])
+    expect(at({ type: 'message_update', assistantMessageEvent: { type: kind } })).toBe('Thinking')
+  // Lines that say nothing of the step are skipped, down to the last that does.
+  const steps = [
+    { type: 'session', id: 's' },
+    { type: 'tool_execution_start', toolName: 'read' },
+    { type: 'message_end', message: { role: 'assistant', content: [] } },
+    { type: 'turn_end' },
+    { type: 'agent_end' },
+    { type: 'agent_settled' },
+  ]
+  expect(guestStep(steps.map(l => JSON.stringify(l)).join('\n'))).toBe('Reading files')
+  expect(guestStep(JSON.stringify({ type: 'agent_settled' }))).toBe(undefined)
 })
 
 test('the engine decides when an agent ends, and may take it back', async () => {
@@ -224,8 +250,8 @@ test('/strip free unloads the local model, and says why when it cannot', async (
   const first = await run()
   if (first === 'Local models need macOS for now.') return // The tests run on Windows too.
   expect(first).toBe('some-model is out of memory.')
-  expect(asked.join()).toBe('scripts/local.py --free')
-  ran = { exitCode: 5, stdout: '', stderr: 'local.py: some-model is at work for something else. Try again when it is done\n' }
+  expect(asked.join()).toBe('scripts/free.py')
+  ran = { exitCode: 5, stdout: '', stderr: 'free.py: some-model is at work for something else. Try again when it is done\n' }
   expect(await run()).toBe('The local model was not unloaded: some-model is at work for something else. Try again when it is done.')
 })
 
@@ -286,11 +312,17 @@ test('a guest finds its run by the folder name, and tells why it failed', () => 
 })
 
 test('a local run is known by its launcher, and goes by its model', () => {
-  const found = guestsOf('python3 "/x/scripts/local.py" --brief "/tmp/Find: Dead Code.md" --cwd "/p/codex --brief"')
-  expect(found.map(g => `${g.brand}|${g.brief}`).join()).toBe('local|find-dead-code')
-  expect(guestsOf('cat scripts/local.py --brief x').length + guestsOf('python3 scripts/local_test.py').length).toBe(0)
+  const found = guestsOf('python3 "/x/scripts/ask.py" pi --brief "/tmp/Find: Dead Code.md" --cwd "/p/codex --brief" --run-dir "/tmp/my run"')
+  expect(found.map(g => `${g.brand}|${g.brief}|${g.runDir}`).join()).toBe('local|find-dead-code|/tmp/my run')
+  // The seat is only the argument itself: not a folder, a brief or a longer word.
+  expect(guestsOf('python3 "/x/pi/ask.py" codex --brief "/tmp/pi.md"').map(g => g.brand).join()).toBe('codex')
+  expect(guestsOf('python3 scripts/ask.py pip --brief b.md').length + guestsOf('python3 scripts/ask.py python --brief b.md').length).toBe(0)
+  expect(guestsOf('cat scripts/ask.py pi --brief x').length).toBe(0)
+  // The launcher's path may sit in a variable.
+  expect(guestsOf('A=/x/ask.py; python3 "$A" pi --brief b.md').map(g => g.brand).join()).toBe('local')
   const a = agent('l', { brand: 'local', brief: 'find-dead-code', rounds: 0, model: '', start: new Date(2026, 11, 23, 11, 3, 24, 700).getTime() })
-  expect(isRunOf('110325-local-find-dead-code-5079', a)).toBe(true)
+  expect(isRunOf('110325-pi-find-dead-code-5079', a)).toBe(true)
+  expect(isRunOf('110325-local-find-dead-code-5079', a)).toBe(false)
   expect(isRunOf('110325-gemini-find-dead-code-5079', a)).toBe(false)
   expect(isRunOf('110325-codex-find-dead-code-5079', a)).toBe(false)
   expect(whoOf(a)).toBe('Local')
@@ -314,6 +346,11 @@ test('Windows paths and command lines are read like the Mac ones', () => {
   expect(isGuest('C:\\Windows\\explorer.exe', 'D:/r')).toBe(false)
   // Another run, whose folder only begins the same.
   expect(isGuest('node.exe D:\\r\\one0\\job.js', 'D:/r/one')).toBe(false)
+  // The Pi guest is a bare program name, and only that.
+  expect(isGuest('pi', '/r')).toBe(true)
+  expect(isGuest('  pi  ', '/r')).toBe(true)
+  expect(isGuest('pip', '/r')).toBe(false)
+  expect(isGuest('/x/pi-something', '/r')).toBe(false)
 })
 
 test('usage adds up per brand, and a relay\'s tokens are never Codex\'s', () => {
@@ -460,19 +497,19 @@ test('a local run is found in its own folder, shows its model and step, and brin
   const listed: string[] = []
   on('fs.list', (_, e) => {
     listed.push(e.path)
-    return { value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
+    return { value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? [{ name: '110324-pi-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
   })
   let rounds: unknown[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
   on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 codex exec', stderr: '' } }) as never)
   on('fs.read', (_, e) => ({
     value: e.path.endsWith('meta.json') ? JSON.stringify({ model: 'some-model', rounds })
-      : e.path.endsWith('.jsonl') ? '{"type":"item.started","item":{"type":"command_execution"}}'
+      : e.path.endsWith('.jsonl') ? '{"type":"tool_execution_start","toolCallId":"1","toolName":"bash","args":{"command":"ls"}}'
       : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'All good' : '',
   }))
   on('tool.run', () => ({ result: {}, text: '' }) as never)
   await $.session.start(START)
-  const command = 'python3 "/x/scripts/local.py" --brief /tmp/b.md --cwd /p'
+  const command = 'python3 "/x/scripts/ask.py" pi --brief /tmp/b.md --cwd /p'
   await $.tool.run({ tool: 'Bash', tool_use_id: 'l1', command, input: { command } } as never)
   const text = async () => {
     const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
@@ -485,6 +522,40 @@ test('a local run is found in its own folder, shows its model and step, and brin
   rounds = [{ ok: true, model: 'some-model', usage: { input_tokens: 21000, cached_input_tokens: 15000, output_tokens: 198 } }]
   await clock.advance(3000)
   expect(await usageText($)).toBe('Local | 1 agent · 6.0k in · 198 out | Unload model')
+})
+
+test('a helper agent keeps one row over its rounds: tokens add up, and a Stop from the app is no failure', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'abcdefgh123' }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('fs.list', (_, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/runs/20261223') ? [{ name: '110324-pi-abcdefgh-word-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] }) as never)
+  const rounds: unknown[] = []
+  on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 pi', stderr: '' } }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? JSON.stringify({ model: 'qwen4', rounds }) : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'PLUM' : '' }))
+  await $.session.start(START)
+  const ask = (more = {}) => $.agent.spawn({ tool_use_id: 't1', prompt: 'Go', description: 'Word', subagentType: 'agentstrip:pi', background: true, ...more } as never)
+  const usage = { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 10 }
+  await ask()
+  rounds.push({ ok: true, model: 'qwen4', usage })
+  await clock.advance(3000)
+  await ask({ resume: { agentId: 'abcdefgh123' } })
+  rounds.push({ ok: true, model: 'qwen4', usage })
+  await clock.advance(3000)
+  expect(await usageText($)).toBe('Local | 1 agent · 4.0k in · 20 out | Unload model')
+  await ask({ resume: { agentId: 'abcdefgh123' } })
+  rounds.push({ ok: false, model: 'qwen4', error: 'It was stopped' })
+  await clock.advance(3000)
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
+  const all = (await pane.findAll({ type: 'Text' })).map(t => t.text).join(' | ')
+  await pane.unmount()
+  expect(all).toMatch(/Stopped/)
+  expect(all.includes('Failed')).toBe(false)
 })
 
 test('a run in PowerShell gets a row, and ends only when its process is known to be gone', async ($, on) => {
@@ -608,6 +679,10 @@ test('a run that has its own row gets no second one', () => {
   // A follow-up that names no seat, in the folder of a round that ended before it.
   expect(at([{ rounds: 0, runDir: '/h/.agentstrip/runs/1', status: 'done', end: began - 5000 }])).toBe(1)
   expect(at([{ id: 'relay' }], undefined, { agentId: 'relay' })).toBe(0)
+  const routed = '/x/codex exec -c model_provider="openrouter" -o /h/.agentstrip/runs/1/r1.md'
+  expect(at([], routed)).toBe(1)
+  expect(at([{ brand: 'openrouter', rounds: 0, runDir: '/h/.agentstrip/runs/1' }], routed)).toBe(0)
+  expect(at([{ brand: 'openrouter', rounds: 0 }], routed)).toBe(0)
   expect(at([{ id: 'helper', brand: 'claude' }], '/x/claude -p hi', { agentId: 'helper' })).toBe(1)
 })
 
@@ -650,4 +725,240 @@ test('a found agent gets a row with no transcript, ends with its process, and St
   isUp = false
   await clock.advance(6000)
   expect((await text()).includes('Stopped')).toBe(true)
+})
+
+test('a row draws its model\'s maker, else its brand', () => {
+  const of = (model: string, brand: Agent['brand'] = 'openrouter') => logoOf({ brand, model })
+  const is = (model: string, logo: string | undefined) => expect(`${model}: ${of(model) === logo}`).toBe(`${model}: true`)
+  is('x-ai/grok-4', MAKER['x-ai'])
+  is('deepseek/deepseek-r1-distill-qwen', MAKER.deepseek)
+  is('~anthropic/claude-sonnet-latest', LOGO.claude)
+  is('Qwen/Qwen3-Coder:free', MAKER.qwen)
+  is('z-ai/glm-5@preset/fast', MAKER['z-ai'])
+  is('openai/gpt-oss-120b', LOGO.codex)
+  is('google/gemini-4-argon', MAKER['google-gemini'])
+  is('~google/gemini-pro-latest', MAKER['google-gemini'])
+  is('google/gemma-4-31b-it:free', MAKER['google-gemma'])
+  is('google/lyria-4', MAKER.google)
+  is('amazon/nova-2-lite-v1', MAKER['amazon-nova'])
+  is('amazon/ergo-1.0', MAKER.amazon)
+  is('meta-llama/llama-4', MAKER.meta)
+  for (const id of ['', 'openrouter/auto', 'nobody/model', 'constructor/x', '__proto__/x', 'qwen', '@preset/mine']) is(id, LOGO.openrouter)
+  expect(of('x-ai/grok-4', 'claude')).toBe(MAKER['x-ai'])
+  expect(of('claude-sonnet-5-6', 'claude')).toBe(LOGO.claude)
+  expect(of('nobody/model', 'claude')).toBe(LOGO.claude)
+  for (const id of ['qwen4-35b-a3b', 'qwen/qwen3', 'lmstudio-community/Qwen4-35B']) expect(of(id, 'local')).toBe(MAKER.qwen)
+  const local = {
+    'llama3.3:70b': 'meta', 'Meta-Llama-3.1-8B': 'meta', 'hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M': 'meta', 'Llama-3.3-Nemotron-49B': 'nvidia',
+    'google/gemma-3-12b': 'google-gemma', 'google_gemma-3-12b': 'google-gemma', '/models/mistral-small.gguf': 'mistralai', 'mistralai_Mistral-Small-3.2': 'mistralai',
+    'deepseek-r1-distill-qwen': 'deepseek', phi4: 'microsoft', 'gpt-oss:20b': 'openai', 'zai-org/glm-5.3-flash': 'z-ai', 'kimi-k3': 'moonshotai', 'command-r7b': 'cohere', 'muse-glimmer-1.5': 'meta',
+  }
+  for (const [id, maker] of Object.entries(local)) expect(`${id}: ${of(id, 'local') === MAKER[maker]}`).toBe(`${id}: true`)
+  for (const id of ['', 'some-model', 'dolphin-mistral', 'phind-codellama', 'mistrallite', 'llama3-gradient', 'reflection', 'constructor'])
+    expect(`${id}: ${of(id, 'local') === LOGO.local}`).toBe(`${id}: true`)
+  expect(of('x-ai/grok-4', 'codex')).toBe(LOGO.codex)
+})
+
+test('an openrouter.py command names its model, and a Codex pointed at OpenRouter is not Codex', () => {
+  const found = guestsOf('python3 "/x/scripts/openrouter.py" --brief "/t/My Plan.md" --cwd /p --model "x-ai/grok-4:free"')
+  expect(found.map(g => `${g.brand}|${g.brief}|${g.model}`).join()).toBe('openrouter|my-plan|x-ai/grok-4:free')
+  expect(guestsOf('python3 openrouter.py --model=$M --brief b.md')[0]?.model).toBe('')
+  // A model's name is not an ask.py seat.
+  expect(guestsOf('python3 ask.py gemini --brief a.md; python3 openrouter.py --model openai/gpt-codex --brief b.md').map(g => g.brand).join()).toBe('antigravity,openrouter')
+  expect(agentOf('/x/codex exec -c model_provider="openrouter" -m x-ai/grok-4')).toEqual({ brand: 'openrouter', model: 'x-ai/grok-4' })
+  expect(agentOf('/x/codex exec -c model_provider=openrouter')?.brand).toBe('openrouter')
+  const a = agent('o', { brand: 'openrouter', rounds: 0, model: '', brief: 'b', start: new Date(2026, 11, 23, 11, 3, 24).getTime() })
+  expect(isRunOf('110325-openrouter-b-5079', a)).toBe(true)
+  expect(`${whoOf(a)} ${whoOf({ ...a, model: 'x-ai/grok-4' })}`).toBe('OpenRouter x-ai/grok-4')
+  expect(askedLine(a)).toBe('Claude asked it on OpenRouter.')
+})
+
+// The desktop's three places that draw a row, as the logo and words each gives it.
+const logos = async ($: Engine, id: string, command: string) => {
+  const props = { pane: paneProps, glance: { ...paneProps, placement: 'widget', anchoredEdges: [] } }
+  const out: { source: unknown; alt: unknown }[] = []
+  for (const p of [props.pane, props.glance]) {
+    const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: p as never, surface: 'desktop' })
+    // The fold arrows are Svgs with no words.
+    const svg = (await pane.findAll({ type: 'Svg' })).find(s => s.props.alt !== '')
+    out.push({ source: svg?.props.source, alt: svg?.props.alt })
+    await pane.unmount()
+  }
+  const row = await $.ui.mount({
+    plugin: 'agentstrip', component: 'ToolUse', requestId: id, surface: 'desktop',
+    props: { tool_use_id: id, tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  const svg = await row.find({ type: 'Svg' })
+  out.push({ source: svg?.props.source, alt: svg?.props.alt })
+  await row.unmount()
+  return out
+}
+
+const guestWorld = (on: Parameters<Parameters<typeof test>[1]>[1], folders: string[], meta: (path: string) => unknown) => {
+  const now = new Date(2026, 11, 23, 11, 3, 24).getTime()
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const clock = mock.clock(on, { now })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'x' } }) as never)
+  on('fs.list', (_, e) => ({
+    value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? folders.map(name => ({ name, kind: 'dir', size: 0, mtimeMs: now })) : [],
+  }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: 0, mtimeMs: now } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 codex exec', stderr: '' } }) as never)
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('meta.json') ? JSON.stringify(meta(e.path)) : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'All good' : '' }))
+  on('tool.run', () => ({ result: {}, text: '' }) as never)
+  return clock
+}
+
+test('an OpenRouter run changes its icon once the model is known, and ends with its cost', async ($, on) => {
+  let model = 'openrouter/auto'
+  let rounds: unknown[] = []
+  const clock = guestWorld(on, ['110324-openrouter-b-12ab'], () => ({ model, rounds }))
+  await $.session.start(START)
+  const command = 'python3 "/x/scripts/openrouter.py" --brief /tmp/b.md --cwd /p --model openrouter/auto'
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'o1', command, input: { command } } as never)
+  const drawn = async (logo: string, alt: string) => {
+    for (const got of await logos($, 'o1', command)) expect(`${got.alt} ${got.source === logo}`).toBe(`${alt} true`)
+  }
+  await drawn(LOGO.openrouter, 'openrouter/auto')
+  await clock.advance(3000)
+  model = 'x-ai/grok-4'
+  await clock.advance(3000)
+  await drawn(MAKER['x-ai']!, 'x-ai/grok-4')
+  rounds = [{ ok: true, model, cost: 0.25, usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 7 } }]
+  await clock.advance(3000)
+  await drawn(MAKER['x-ai']!, 'x-ai/grok-4')
+  expect(await usageText($)).toBe('OpenRouter | 1 agent · 100 in · 7 out · about $0.25')
+  const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })
+  await pane.press({ key: 'open-o1-0' })
+  expect((await pane.find({ type: 'Text', text: /grok.*about \$0\.25/ })) !== undefined).toBe(true)
+  await pane.unmount()
+})
+
+// The second is what the second command asks for; its run already names qwen/q, and its folder sorts last or first.
+for (const asked of ['qwen/q', 'openrouter/auto']) test(`one brief sent to x-ai/g and ${asked} keeps each icon on its own run`, async ($, on) => {
+  // The folders' random ends put the second model's run first.
+  const clock = guestWorld(on, ['110324-openrouter-b-aaaa', '110324-openrouter-b-bbbb'],
+    path => ({ model: path.includes('aaaa') ? 'qwen/q' : 'x-ai/g', rounds: [] }))
+  await $.session.start(START)
+  const command = 'python3 openrouter.py --brief b.md --model x-ai/g &\npython3 openrouter.py --brief b.md --model ' + asked
+  await $.tool.run({ tool: 'Bash', tool_use_id: 'o2', command, input: { command } } as never)
+  await clock.advance(3000)
+  const row = await $.ui.mount({
+    plugin: 'agentstrip', component: 'ToolUse', requestId: 'o2', surface: 'desktop',
+    props: { tool_use_id: 'o2', tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  expect((await row.findAll({ type: 'Svg' })).filter((_, i) => i % 2 === 0).map(s => s.props.alt).join()).toBe('x-ai/g,qwen/q')
+  await row.unmount()
+})
+
+test('the first line of a helper agent\'s prompt holds the launcher\'s options', () => {
+  expect(taskOf('--cwd "/a b/c" --model=x/y --effort \'low\'\nRead it.\n--not an option')).toEqual({
+    options: ['--cwd', '/a b/c', '--model=x/y', '--effort', 'low'], brief: 'Read it.\n--not an option', model: 'x/y',
+  })
+  expect(taskOf('--model "x/y"\nGo').model).toBe('x/y')
+  expect(taskOf('What is\n--this?')).toEqual({ options: [], brief: 'What is\n--this?', model: '' })
+  expect(seatOf('agentstrip:pi')).toBe('pi')
+  expect(seatOf('general-purpose') ?? seatOf('other:pi') ?? seatOf()).toBe(undefined)
+})
+
+test('another program answers a helper agent, Claude\'s model never does', async ($, on) => {
+  on('state.get', (_, e, next) => next(e))
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('clock.after', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('fs.read', () => { throw new Error('no such file') })
+  const written: string[] = []
+  on('fs.write', (_, e) => { written.push(`${e.path.split(/[\\/]/).pop()}|${(e as { text?: string; data?: string }).text ?? (e as { data?: string }).data}`); return { value: undefined } as never })
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'abcdefgh123' }))
+  on('agent.list', () => ({ value: [{ id: 'abcdefgh123', type: 'agentstrip:pi', status: 'running' }] }) as never)
+  on('session.messages', () => ({ value: [{ role: 'user', text: '--effort off\nFind it.', toolUses: [] }] }) as never)
+  let handback: string | undefined
+  on('env.get', () => ({ value: handback }) as never)
+  let decision = 'allow'
+  on('tool.check', () => ({ decision, reason: 'a rule says no' }) as never)
+  let argv: readonly string[] = []
+  let code = 0
+  on('process.spawn', async function* (_, e) {
+    argv = e.argv
+    yield (code ? { stream: 'stderr', text: 'ask.py: it broke' } : { stream: 'stdout', text: 'Found\n\n[pi | model: q | run-dir: /r/one]' }) as never
+    return { value: { code, signal: null } } as never
+  })
+  let asked = 0
+  on('turn.step', async function* (_, e) { asked++; return { turnId: e.turnId, index: e.index, answer: 'Claude', toolUses: [], stopReason: 'end_turn', usage: null } as never })
+  const ask = (prompt: string, more = {}) =>
+    $.agent.spawn({ tool_use_id: 't1', prompt, description: 'Find: It', subagentType: 'agentstrip:pi', background: true, permissionMode: 'auto', ...more } as never)
+  const resume = { agentId: 'abcdefgh123' }
+  await ask('--effort off\nFind it.')
+  const step = async (turnId: string, index: number) => {
+    const run = $.turn.step({ turnId, index, model: 'claude-haiku-5-5', messageCount: 1, agentId: 'abcdefgh123' } as never)
+    let piece = await run.next()
+    while (!piece.done) piece = await run.next()
+    return piece.value as TurnStepResult
+  }
+  // Auto mode takes the report through a tool; where that is missing, the next step says the same as text, without a second run.
+  expect((await step('one', 0)).toolUses).toEqual([{ name: 'SubagentHandback', input: { message: 'Found\n\n[pi | model: q]' } }])
+  expect(argv.slice(2).join(' ')).toMatch(/^pi --effort off --brief .*abcdefgh-find-it\.md$/)
+  expect(written.join()).toBe('abcdefgh-find-it.md|Find it.')
+  argv = []
+  expect((await step('one', 1)).answer).toMatch(/^Found/)
+  expect(argv.length).toBe(0)
+  // A follow-up goes on in the same conversation, with the new question. The messages still end with the old one.
+  await ask('And now?', { resume, permissionMode: 'default' })
+  expect((await step('next', 0)).answer).toMatch(/^Found/)
+  expect(argv.slice(-2).join(' ')).toBe('--run-dir /r/one')
+  expect(written.at(-1)).toBe('abcdefgh-find-it.md|And now?')
+  // With the report tool turned off, auto mode takes the plain text too.
+  handback = '1'
+  await ask('And now?', { resume })
+  expect((await step('off', 0)).answer).toMatch(/^Found/)
+  handback = undefined
+  await ask('And now?', { resume, permissionMode: 'default' })
+  await step('back', 0)
+  expect((await step('lost', 0)).answer).toBe('The follow-up did not arrive. Send it again.')
+  code = 1
+  await ask('Again', { resume })
+  expect((await step('two', 0)).toolUses[0]!.input).toEqual({ message: 'ask.py: it broke' })
+  // What may write needs an allow rule, unless auto mode reviewed the prompt.
+  decision = 'ask'
+  argv = []
+  await ask('--write auto\nBuild', { resume, permissionMode: 'default' })
+  expect((await step('write', 0)).answer).toMatch(/^Not started: --write/)
+  expect(argv.length).toBe(0)
+  await ask('--write auto\nBuild', { resume })
+  await step('write-auto', 0)
+  expect(argv.includes('--write')).toBe(true)
+  // A deny rule for the command holds, though no Bash call is made.
+  decision = 'deny'
+  argv = []
+  await ask('Again', { resume })
+  expect((await step('three', 0)).toolUses[0]!.input).toEqual({ message: 'Not started: a rule says no' })
+  expect(argv.length + asked).toBe(0)
+})
+
+test("a stop from Claude Code's own list is not told as a start that failed", () => {
+  expect(whyCut('HooksError: agentstrip: $.process.spawn(python3) aborted')).toBe('It was stopped.')
+  expect(whyCut(new Error('no python3'))).toBe('It could not be started: Error: no python3')
+})
+
+test('a helper\'s report is not shown in the chat, and no other message is touched', async ($, on) => {
+  let drawn = false
+  on('ui.render', { component: 'UserMessage' }, (_, e, next) => { drawn = true; return next(e) })
+  const text = 'Note: The classifier was unavailable.\n\n  PLUM\n  \n  [pi | model: qwen4-35b]'
+  expect(isReport('agentstrip:pi', 'ask.py: it broke')).toBe(true)
+  expect(isReport('my-qwen', text) && isReport('kimi', 'Hi\n\n[OpenRouter model: x/y] cost $0.002')).toBe(true)
+  expect(isReport('Sonnet', '[pi | model: x] is what it said.\nBye')).toBe(false)
+  const shows = async (props: object) => {
+    drawn = false
+    const row = await $.ui.mount({ plugin: 'agentstrip', component: 'UserMessage', requestId: 'm1', surface: 'desktop', props: { origin: { kind: 'peer' }, isExpanded: false, text, ...props } } as never)
+    await row.unmount()
+    return drawn
+  }
+  expect(await shows({ from: { name: 'agentstrip:pi' } })).toBe(false)
+  // The full transcript (ctrl+o) still has it.
+  expect(await shows({ from: { name: 'agentstrip:pi' }, isExpanded: true })).toBe(true)
+  expect(await shows({ from: { name: 'Sonnet' }, text: 'Done.' })).toBe(true)
+  expect(await shows({})).toBe(true)
 })

@@ -6,7 +6,7 @@
     {
       "name": "agentstrip",
       "source": "./",
-      "description": "Shows this session's subagents with model, step, time and tokens, and teaches the main agent to work with Codex, Gemini, Claude and local models, and can unload the local model"
+      "description": "Shows this session's subagents with model, step, time and tokens, and teaches the main agent to work with Codex, Gemini, Claude, local models and OpenRouter, and can unload the local model"
     }
   ]
 }

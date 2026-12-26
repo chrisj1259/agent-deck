@@ -34,6 +34,17 @@ type Strip = {
 const SIGN = { running: '●', waiting: '○', quiet: '◐', done: '✓', failed: '✗', stopped: '■' }
 const BAR = 20
 
+/** The chat's line for a helper that failed or was stopped: the engine only knows that its turn ended, and says "finished". */
+export const drawEnding = ({ Box, Text }: Pick<Elements['terminal'], 'Box' | 'Text'>, a: Agent, took: string) => (
+  <Box marginTop={1}>
+    <Text>
+      <Text {...(a.status === 'failed' ? { color: 'error' } as const : { dimColor: true })}>{SIGN[a.status]}</Text>
+      {` Agent "${a.name}" ${a.status === 'failed' ? `failed: ${a.step}` : 'was stopped'}`}
+      <Text dimColor>{took && ` · ${took}`}</Text>
+    </Text>
+  </Box>
+)
+
 /** The strip for a terminal: whole cells, one line per agent, no cards. */
 export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>, d: Strip) {
   const { list, now, open } = d
@@ -46,6 +57,8 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
     const color = quiet ? 'warning' : a.status === 'failed' ? 'error' : undefined
     const tone = color ? { color } as const : { dimColor: true }
     const who = whoOf(a)
+    // Beside the chat there are about 40 cells, so what it does now, or why it failed, gets a line of its own.
+    const isTall = !d.isInline && (live || a.status === 'failed')
     const time = a.status === 'failed' ? 'Failed' : a.status === 'stopped' ? 'Stopped' : timeOf(list, a, now)
     const move = d.moves.get(a.id)
     const facts = [
@@ -65,12 +78,13 @@ export function drawTerminal({ Box, Text, Button }: Pick<Elements['terminal'], '
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
             {/* The Box makes a long line end in dots; a Button's bare text would wrap. */}
             <Button key={`open-${a.id}`} plain label={`${a.name}, ${who}, details`} onPress={() => d.toggle(a.id)}>
-              <Box width="100%">
+              <Box width="100%" flexDirection="column">
                 <Text wrap="truncate-end">
                   <Text {...tone}>{SIGN[quiet ? 'quiet' : a.status]}</Text>
                   <Text bold={live}>{` ${a.name}`}</Text>
-                  <Text dimColor>{`  ${who} · ${lineOf(list, a)}`}</Text>
+                  {!isTall && <Text dimColor>{`  ${who} · ${lineOf(list, a)}`}</Text>}
                 </Text>
+                {isTall && <Text dimColor wrap="truncate-end">{`  ${isOpen ? who : `${lineOf(list, a)} · ${who}`}`}</Text>}
               </Box>
             </Button>
           </Box>

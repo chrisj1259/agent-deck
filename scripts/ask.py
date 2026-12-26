@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Hands one task to Codex, Gemini (Antigravity) or Claude, and prints the answer.
+"""Hands one task to Codex, Gemini (Antigravity), Claude or Pi (a local model), and prints the answer.
 
-  python3 ask.py codex|gemini|claude --brief FILE [--cwd DIR] [--read DIR] [--write DIR|auto]
+  python3 ask.py codex|gemini|claude|pi --brief FILE [--cwd DIR] [--read DIR] [--write DIR|auto]
   python3 ask.py <the same one> --brief FILE --run-dir DIR      the next round of that conversation
-  python3 ask.py codex|gemini|claude --brief FILE --no-files    a question that needs no files
+  python3 ask.py codex|gemini|claude|pi --brief FILE --no-files    a question that needs no files
 
 Without --write the helper cannot change files. With it, it writes only in that folder (Codex also in the
 system's temporary folders), which must be outside the project; `auto` makes one in ~/.agentstrip/out. Connectors, MCP servers and the user's own hooks and rules are off,
-except that Antigravity has no switch for the hooks of its plugins.
+except that Antigravity has no switch for the hooks of its plugins. Pi runs a model on this computer, through
+the server in Pi's models.json, and never writes.
 
 With --no-files the helper starts in an empty folder, its only one to read, and Codex also gets no tool that reads files
 and none of the environment. The conversation stays that way.
@@ -17,24 +18,31 @@ Each conversation keeps its briefs, events and answers in ~/.agentstrip/runs, in
 The way each program is held back is adapted from Council, see LICENSE-COUNCIL.
 """
 import argparse
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HOME = Path.home() / ".agentstrip"
 WINDOWS = os.name == "nt"
 GUEST = "AGENTSTRIP_GUEST"
-PROGRAMS = {"codex": "codex", "gemini": "agy", "claude": "claude"}
+PROGRAMS = {"codex": "codex", "gemini": "agy", "claude": "claude", "pi": "pi"}
 CODEX_OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use")
 # Codex tools that open local files, off with --no-files.
 CODEX_FILE_TOOLS = ("shell_tool", "view_image", "image_generation")
+# Codex's `:minimal` alone is too little for git, Python and Node.
+SYSTEM = ("/System", "/Library", "/Applications", "/opt", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/db", "/private/var/select")
+# In the home folder, and readable to Codex so that it can build and test.
+HOME_TOOLS = (".nvm", ".pyenv", ".rustup", ".cargo/bin", ".cargo/registry", ".volta", ".bun", ".local/bin", "Library/Python")
 
 
 class Failed(Exception):
@@ -43,7 +51,19 @@ class Failed(Exception):
         self.code = code
 
 
-# ---- Shared with local.py ----
+# ---- Shared with openrouter.py and free.py ----
+
+def is_here(host):
+    """Whether an address is this computer's own: only those can be bound. A name could point anywhere, so it is not."""
+    if host == "localhost":
+        return True
+    try:
+        with socket.socket(socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET) as probe:
+            probe.bind((host, 0))
+        return True
+    except (OSError, ValueError):
+        return False
+
 
 def refuse_guest():
     if os.environ.get(GUEST):
@@ -66,6 +86,12 @@ def new_name(seat, brief):
     # The strip finds the run by this name: `guestsOf` and `isRunOf` in hooks/logic.ts cut it the same way.
     slug = re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", re.sub(r"\.[^.]*$", "", brief.name).lower()))[:40]
     return time.strftime("%Y%m%d"), f"{time.strftime('%H%M%S')}-{seat}-{slug}-{secrets.token_hex(2)}"
+
+
+def drop_brief(brief):
+    """The strip's own agents (hooks/register.tsx) leave their task here for the launcher, which now has its copy."""
+    if brief.parent == HOME / "briefs":
+        brief.unlink(missing_ok=True)
 
 
 def write_meta(run_dir, meta):
@@ -172,7 +198,7 @@ def write_folder(a, meta, run_dir):
     return plain(folder)
 
 
-# ---- The three programs: how each is started, and what it reports ----
+# ---- The programs: how each is started, and what it reports ----
 
 def program(seat):
     found = shutil.which(PROGRAMS[seat])
@@ -202,6 +228,26 @@ def codex_settings():
     return {**dict(re.findall(value, top, re.M)), "windows": dict(re.findall(value, windows, re.M)).get("sandbox")}
 
 
+def codex_fence(a, meta, cwd):
+    """What Codex's commands may touch: the system, the tools and the given folders. All else is closed.
+
+    A `deny` on the home folder would be shorter, but it also hides the way to a worktree's project, and git stops there."""
+    text, home = lambda value: json.dumps(value, ensure_ascii=False), Path.home()  # TOML has no surrogate pairs.
+    rules = {":minimal": "read", **{d: "read" for d in SYSTEM}}
+    rules.update({plain(home / d): "read" for d in HOME_TOOLS if (home / d).is_dir()})
+    for d in dict.fromkeys([*meta["read"], cwd]):
+        rules[d] = "read"
+        if (Path(d) / ".git").is_file():  # A worktree keeps its history in the main project.
+            found = subprocess.run(["git", "-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+            if not found.returncode:
+                rules[plain(found.stdout.strip())] = "read"
+    if a.write:
+        # What is in .git, .codex and .agents can start programs later, outside the sandbox.
+        rules.update({":tmpdir": "write", ":slash_tmp": "write", cwd: "write", **{f"{cwd}/{d}": "read" for d in (".git", ".codex", ".agents")}})
+    return ('default_permissions="fence"', f"permissions.fence.network.enabled={text(a.network)}",
+            "permissions.fence.filesystem={" + ",".join(f"{text(k)}={text(v)}" for k, v in rules.items()) + "}")
+
+
 def codex(a, meta, run_dir, n, cwd):
     for folder in {Path(cwd), Path(meta["cwd"])}:
         for d in (folder, *folder.parents):
@@ -214,12 +260,15 @@ def codex(a, meta, run_dir, n, cwd):
     cmd = [*program("codex"), "exec", *(["resume", meta["session"]] if meta["session"] else ["-C", cwd]),
            "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-o", str(run_dir / f"r{n}-answer.md")]
     # `resume` has no -s, and would fall back to another sandbox.
+    # shortcut: on Windows Codex can still read every file, until the fence is tested there.
+    limits = (f"sandbox_mode={text(sandbox)}", "sandbox_workspace_write.writable_roots=[]",
+              f"sandbox_workspace_write.network_access={text(a.network)}") if WINDOWS else codex_fence(a, meta, cwd)
     # Newer models get `spawn_agent` despite `--disable multi_agent`. A conversation that began with it still lists it
     # after this, but the call is refused.
-    for value in ("agents.enabled=false", f"sandbox_mode={text(sandbox)}", 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
+    for value in ("agents.enabled=false", *limits, 'approval_policy="never"', f'shell_environment_policy.inherit={text("none" if blind else "core")}',
                   *(['web_search="live"'] if blind else []),
-                  f'shell_environment_policy.set={{{GUEST}="1"}}', "sandbox_workspace_write.writable_roots=[]",
-                  f"sandbox_workspace_write.network_access={text(a.network)}",
+                  # Git stops at a ~/.gitconfig that it may not read.
+                  f'shell_environment_policy.set={{{GUEST}="1"{"" if WINDOWS else ",GIT_CONFIG_GLOBAL=" + text(os.devnull)}}}',
                   *([f"service_tier={text(saved['service_tier'])}"] if saved.get("service_tier") else []),
                   *([f"windows.sandbox={text(saved['windows'])}"] if WINDOWS and saved.get("windows") else [])):
         cmd += ["-c", value]
@@ -322,7 +371,146 @@ def claude_result(run_dir, n):
     return got
 
 
-SEATS = {"codex": (codex, codex_result), "gemini": (gemini, gemini_result), "claude": (claude, claude_result)}
+def pi_home():
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+
+
+def pi_settings(home):
+    try:
+        saved = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+        return saved if isinstance(saved, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def pi_model(wanted):
+    """The provider, model and server address Pi would use for a local model, and nothing outside this computer."""
+    if sys.platform != "darwin":
+        raise Failed("Local models need macOS for now", 2)
+    home = pi_home()
+    try:
+        providers = json.loads((home / "models.json").read_text(encoding="utf-8"))["providers"]
+        if not isinstance(providers, dict):
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failed(f"Pi's models.json is missing or unreadable at {home / 'models.json'}. "
+                     "Add the model server to Pi's models.json", 2) from None
+    settings = pi_settings(home)
+    default = settings.get("defaultProvider")
+    order = ([default] if default in providers else []) + [n for n in providers if n != default]
+    if wanted:
+        prefix, slash, rest = str(wanted).partition("/")
+        if slash and prefix in providers:
+            order, target = [prefix], rest
+        else:
+            target = str(wanted)
+    else:
+        target = settings.get("defaultModel")
+        if not target:
+            raise Failed(f"Pi's settings.json names no default model at {home / 'settings.json'}. "
+                         "Add the model server to Pi's models.json, or pass --model", 2)
+        target = str(target)
+    found = None
+    for name in order:
+        provider = providers.get(name)
+        if not isinstance(provider, dict):
+            continue
+        for m in provider.get("models") or []:
+            if isinstance(m, dict) and str(m.get("id")) == target:
+                # Pi prefers a model's own address to its provider's.
+                found = name, provider, str(m.get("baseUrl") or provider.get("baseUrl") or "")
+                break
+        if found:
+            break
+    if not found:
+        usable = []
+        for provider in providers.values():
+            for m in provider.get("models") or [] if isinstance(provider, dict) else []:
+                try:
+                    if isinstance(m, dict) and m.get("id") and is_here(urlsplit(str(m.get("baseUrl") or provider.get("baseUrl") or "")).hostname):
+                        usable.append(str(m["id"]))
+                except ValueError:
+                    pass  # An address that is none.
+        usable = list(dict.fromkeys(usable))
+        raise Failed(f"Pi has no model {target}" + (f". Usable local ids: {', '.join(usable)}" if usable else ""), 2)
+    name, provider, url = found
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        parts, host = None, None
+    if not host:
+        raise Failed(f"Pi's provider {name} has no usable baseUrl in models.json", 2)
+    if not is_here(host):
+        raise Failed(f"The pi seat only runs models on this computer. {name} is on {host}", 2)
+    return name, provider, target, parts
+
+
+def pi(a, meta, run_dir, n, cwd):
+    home, started = pi_home(), program("pi")
+    # A follow-up stays with its provider: another one may list the same id.
+    kept = meta.get("provider") if meta["session"] and not a.model else None
+    name, provider, model, parts = pi_model(f"{kept}/{meta['model']}" if kept else meta["model"])
+    config = run_dir / "pi"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "models.json").write_text(json.dumps({"providers": {name: provider}}, indent=1), encoding="utf-8")
+    link = config / "bin"
+    if (home / "bin").exists() and not link.exists() and not link.is_symlink():
+        os.symlink(str(home / "bin"), str(link))
+    meta["provider"], meta["model"] = name, model
+    thinking = a.effort or pi_settings(home).get("defaultThinkingLevel")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    # Without the second line a command could have macOS start an app outside the sandbox, as `open` does.
+    profile = ("(version 1)(allow default)(deny file-write*)"
+               "(deny mach-lookup)(deny appleevent-send)(deny job-creation)"
+               f"(allow file-write* (subpath {json.dumps(str(config.resolve()))}) (literal \"/dev/null\") (literal \"/dev/tty\"))"
+               "(deny network*)"
+               f"(allow network-outbound (remote ip \"localhost:{port}\"))")
+    return ["/usr/bin/env", f"PI_CODING_AGENT_DIR={config}", "NO_PROXY=*", "no_proxy=*",
+            "/usr/bin/sandbox-exec", "-p", profile, *started,
+            "-p", "--mode", "json", "--offline", "--no-mcp", "--no-extensions", "--no-skills",
+            "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
+            *(["--no-tools"] if meta.get("no_files") else ["--tools", "read,bash,grep,find,ls"]),
+            "--model", f"{name}/{model}",
+            *(["--thinking", thinking] if thinking else []),
+            *(["--session", meta["session"]] if meta["session"] else [])]
+
+
+def pi_result(run_dir, n):
+    got, last = {}, None
+    used = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    for event in events(run_dir, n):
+        kind = event.get("type")
+        if kind == "session" and "session" not in got:
+            got["session"] = event.get("id")
+        elif kind == "message_end":
+            message = event.get("message") or {}
+            if message.get("role") != "assistant":
+                continue
+            last = message
+            usage = message.get("usage") or {}
+            cache = usage.get("cacheRead") or 0
+            used["input_tokens"] += (usage.get("input") or 0) + cache + (usage.get("cacheWrite") or 0)
+            used["cached_input_tokens"] += cache
+            used["output_tokens"] += usage.get("output") or 0
+    if last is None:
+        got["problem"] = "Pi gave no result"
+        return got
+    got["usage"] = used
+    text = "".join(part.get("text") or "" for part in last.get("content") or [] if isinstance(part, dict) and part.get("type") == "text")
+    if text:
+        (run_dir / f"r{n}-answer.md").write_text(text, encoding="utf-8")
+    stop = last.get("stopReason")
+    if stop in ("error", "aborted"):
+        said = last.get("errorMessage") or ("Pi was aborted" if stop == "aborted" else "Pi ended with an error")
+        got["problem"] = (f"The model server does not answer and must be started. Pi said: {said}"
+                          if said.startswith("Connection error") else said)
+    elif stop == "length" and text:
+        got["note"] = "The answer was cut off"
+    return got
+
+
+SEATS = {"codex": (codex, codex_result), "gemini": (gemini, gemini_result), "claude": (claude, claude_result), "pi": (pi, pi_result)}
 
 
 def play(a, meta, run_dir):
@@ -332,6 +520,7 @@ def play(a, meta, run_dir):
     command, result = SEATS[a.seat]
     try:
         shutil.copyfile(a.brief, run_dir / f"r{n}-brief.md")
+        drop_brief(a.brief)
         cwd = done["wrote"] = write_folder(a, meta, run_dir) if a.write else None
         cwd = cwd or meta["cwd"]
         cmd = command(a, meta, run_dir, n, cwd)
@@ -353,6 +542,7 @@ def play(a, meta, run_dir):
         done["error"] = f"The launcher broke: {type(err).__name__}"
         raise
     finally:
+        (run_dir / "pi/models.json").unlink(missing_ok=True)
         done.update(model=meta["model"], seconds=round(time.time() - began, 1))
         meta["rounds"].append(done)
         write_meta(run_dir, meta)
@@ -376,6 +566,10 @@ def main():
     refuse_guest()
     if not a.brief.is_file() or not a.brief.read_text(encoding="utf-8", errors="replace").strip():
         ap.error("--brief must be a file with text in it")
+    if a.seat == "pi" and sys.platform != "darwin":
+        ap.error("local models need macOS for now")
+    if a.seat == "pi" and a.write:
+        ap.error("the pi seat cannot write; it cannot be given --write")
     if a.no_files and (a.cwd or a.read or a.write or a.network):
         ap.error("--no-files cannot go with --cwd, --read, --write or --network")
     if a.network and not (a.write and a.seat == "codex"):

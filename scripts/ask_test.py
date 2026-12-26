@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 ASK = Path(__file__).with_name("ask.py")
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
-# One fake for all three: it writes down how it was called, then answers in that program's own format.
+# One fake for all of them: it writes down how it was called, then answers in that program's own format.
 FAKE = """import json, os, sys, time
 args, me, brief = sys.argv[1:], os.path.basename(sys.argv[0]).split(".")[0], sys.stdin.read()
 if me == "agy": brief = open(args[-1].split("brief at ")[1].split(" with read_file")[0]).read()
@@ -33,6 +34,32 @@ elif me == "agy":
     print(json.dumps({"event": "step_update", "step_update": {"tool_name": "write_file", "state": "ERROR"}}))
     print(json.dumps({"event": "result", "result": {"conversation_id": "s1", "status": "ERROR" if bad else "SUCCESS",
         "error": "quota reached" if bad else "", "response": "" if bad else said, "usage": {"output_tokens": 20}}}))
+elif me == "pi":
+    folder = os.environ["PI_CODING_AGENT_DIR"]
+    try:
+        open(os.path.join(os.getcwd(), "pi-wrote.txt"), "w").write("x")
+        wrote = True
+    except OSError:
+        wrote = False
+    import subprocess
+    services = bool(subprocess.run(["/usr/bin/lsappinfo", "list"], capture_output=True).stdout)
+    report = {"services": services, "args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENTSTRIP_GUEST"), "brief": brief,
+        "pi_dir": folder, "models": json.load(open(os.path.join(folder, "models.json"))),
+        "no_proxy": os.environ.get("NO_PROXY"), "bin": os.path.islink(os.path.join(folder, "bin")), "wrote": wrote}
+    said = json.dumps(report)
+    print(json.dumps({"type": "session", "id": "s1"}), flush=True)
+    def turn(stop, content, usage, error=""):
+        print(json.dumps({"type": "message_end", "message": {"role": "assistant", "model": "m", "stopReason": stop,
+            "errorMessage": error, "content": content, "usage": usage}}), flush=True)
+    use = {"input": 100, "output": 20, "cacheRead": 10, "cacheWrite": 5}
+    if "RETRY" in brief:
+        turn("error", [], {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}, "Connection error.: bad port")
+    if bad:
+        turn("error", [{"type": "text", "text": "partial"}], use, "Connection error.: bad port")
+    elif "LENGTH" in brief:
+        turn("length", [{"type": "text", "text": said}], use)
+    else:
+        turn("stop", [{"type": "thinking", "text": "thinking"}, {"type": "text", "text": said}], use)
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "session_id": "s1", "result": "quota reached" if bad else said,
         "usage": {"output_tokens": 20}, "modelUsage": {"claude-x": {}}}))
@@ -57,14 +84,24 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["PUBLIC"] if WINDOWS else None) as tmp:
         home = Path(tmp).resolve()
         project, runs = home / "project", home / ".agentstrip/runs"
-        for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli"):
+        for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli",
+                  ".pi/agent/bin"):
             (home / d).mkdir(parents=True)
         (home / ".codex/config.toml").write_text('model = "gpt-x"\nmodel_reasoning_effort = "low"\n[mcp_servers.mail]\nmodel = "no"\n')
         (home / "own/.codex/config.toml").write_text("")
         (home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"trustedWorkspaces": [str(home / "Trusted")]}))
-        for name in ("codex", "agy", "claude"):
+        cloud_key = "cloud-secret-key"
+        (home / ".pi/agent/models.json").write_text(json.dumps({"providers": {
+            "cloud": {"baseUrl": "https://api.example.com/v1", "api": "openai-completions", "apiKey": cloud_key, "models": [{"id": "cloud-model"}]},
+            "local": {"baseUrl": "http://127.0.0.1:1234/v1", "api": "openai-completions", "apiKey": "local-key",
+                      "models": [{"id": "local-model"}, {"id": "org/model"}, {"id": "far", "baseUrl": "https://api.example.com/v1"}]},
+            "second": {"baseUrl": "http://127.0.0.1:1235/v1", "api": "openai-completions", "models": [{"id": "local-model"}]}}}))
+        (home / ".pi/agent/settings.json").write_text(json.dumps(
+            {"defaultProvider": "local", "defaultModel": "local-model", "defaultThinkingLevel": "medium"}))
+        for name in ("codex", "agy", "claude", "pi"):
             install(name, home / "bin")
-        env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "AGENTSTRIP_GUEST")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CODEX_HOME", "AGENTSTRIP_GUEST", "PI_CODING_AGENT_DIR", "NO_PROXY", "no_proxy")}
         system = [os.path.join(os.environ["SYSTEMROOT"], "System32")] if WINDOWS else ["/usr/bin", "/bin"]
         env.update(HOME=str(home), USERPROFILE=str(home), PATH=os.pathsep.join([str(home / "bin"), *system]))
 
@@ -84,6 +121,12 @@ def main():
                 told.update(json.loads(Path(told["args"][told["args"].index("--settings") + 1]).read_text())["permissions"])
             return told, Path(out.split("run-dir: ")[1].split("]")[0]) if "run-dir: " in out else None
 
+        def fence(told):
+            """What Codex may touch, from its arguments."""
+            rules = next(x for x in told["args"] if x.startswith("permissions.fence.filesystem="))
+            assert 'default_permissions="fence"' in told["args"] and not any("sandbox_mode" in x for x in told["args"])
+            return dict(re.findall(r'"([^"]+)"="(\w+)"', rules))
+
         def last(folder):
             return json.loads((folder / "meta.json").read_text())
 
@@ -96,7 +139,14 @@ def main():
             told, again = check(0, "", seat, "--run-dir", run, text="more")
             assert again == run and "s1" in told["args"] and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
             if seat == "codex":
-                assert 'sandbox_mode="read-only"' in told["args"] and {"--ignore-user-config", "--ignore-rules"} <= set(told["args"])
+                assert {"--ignore-user-config", "--ignore-rules"} <= set(told["args"])
+                if WINDOWS:
+                    assert 'sandbox_mode="read-only"' in told["args"]
+                else:
+                    may = fence(told)
+                    assert ":root" not in may and str(home) not in may and may[str(project)] == "read" and "write" not in may.values(), may
+                    assert str(home / "apart") not in may and "permissions.fence.network.enabled=false" in told["args"]
+                    assert fence(check(0, "", seat, "--read", home / "apart")[0])[str(home / "apart")] == "read"
                 assert "agents.enabled=false" in told["args"]
                 assert told["args"][told["args"].index("-m") + 1] == "gpt-x" and told["args"][told["args"].index("--effort") + 1] == "low"
             elif seat == "gemini":
@@ -112,7 +162,12 @@ def main():
             out = Path(told["cwd"])
             assert out.parent == home / ".agentstrip/out" and last(run)["wrote"] == [out.as_posix()]
             if seat == "codex":
-                assert 'sandbox_mode="workspace-write"' in told["args"] and "sandbox_workspace_write.network_access=false" in told["args"]
+                if WINDOWS:
+                    assert 'sandbox_mode="workspace-write"' in told["args"] and "sandbox_workspace_write.network_access=false" in told["args"]
+                else:
+                    may = fence(told)
+                    assert {k for k, v in may.items() if v == "write"} == {":tmpdir", ":slash_tmp", str(out)}, may
+                    assert ":root" not in may and str(home) not in may and may[str(project)] == may[f"{out}/.git"] == "read", may
             elif seat == "gemini":
                 assert f"write_file({out.as_posix()})" in told["allow"]
                 assert {f"write_file({project.as_posix()})", f"write_file({run.as_posix()})", "command(*)"} <= set(told["deny"])
@@ -129,7 +184,8 @@ def main():
             check(2, "is not apart from", seat, "--write", home / "PROJECT/new")  # The same folder to a Mac.
         assert not (project / "sub/new").exists()
         # A worktree or another repository is fine for the two that can be held to it.
-        check(0, "| files: ", "codex", "--write", home / "other", "--network")
+        told, _ = check(0, "| files: ", "codex", "--write", home / "other", "--network")
+        assert WINDOWS or "permissions.fence.network.enabled=true" in told["args"]
         for bad in ("other/new", "trusted/new", "TRUSTED/new"):
             check(2, "Gemini cannot be held", "gemini", "--write", home / bad)
 
@@ -154,8 +210,9 @@ def main():
                 if seat == "codex":
                     off = {told["args"][i + 1] for i, x in enumerate(told["args"]) if x == "--disable"}
                     assert {"shell_tool", "view_image", "image_generation"} <= off, off
-                    assert {'shell_environment_policy.inherit="none"', 'web_search="live"', 'sandbox_mode="read-only"'} <= set(told["args"])
+                    assert {'shell_environment_policy.inherit="none"', 'web_search="live"'} <= set(told["args"])
                     assert 'shell_environment_policy.inherit="core"' not in told["args"]
+                    assert WINDOWS or str(project) not in fence(told)
                     assert "agents.enabled=false" in told["args"]
                 else:
                     assert not any(project.as_posix() in rule for rule in told["allow"]), told["allow"]
@@ -171,6 +228,72 @@ def main():
         (run / "meta.json").write_text(json.dumps(old))
         check(0, "", "codex", "--run-dir", run)
         check(2, "started with files", "codex", "--run-dir", run, "--no-files")
+        # A task of the strip's own agents goes once it is copied; any other brief stays.
+        (runs.parent / "briefs").mkdir()
+        ours = runs.parent / "briefs/a1-task.md"
+        ours.write_text("from the strip")
+        told, run = check(0, "", "codex", "--brief", ours)
+        assert told["brief"] == "from the strip" and "-codex-a1-task-" in run.name and not ours.exists() and (home / "My Plan.md").exists()
+        if sys.platform == "darwin":
+            # Pi: local models through Pi's own config, with only the chosen provider and no write access.
+            told, run = check(0, "[pi | model: local-model", "pi")
+            assert "-pi-my-plan-" in run.name and told["guest"] == "1" and Path(told["cwd"]) == project and told["brief"] == "hi", told
+            assert Path(told["pi_dir"]) == run / "pi" and told["bin"] is True and told["no_proxy"] == "*"
+            assert told["models"]["providers"].keys() == {"local"} and cloud_key not in json.dumps(told)
+            assert told["services"] is False, "a command could reach macOS services, and leave the sandbox through them"
+            assert told["wrote"] is False and not (project / "pi-wrote.txt").exists()
+            args = told["args"]
+            assert args[args.index("--model") + 1] == "local/local-model" and args[args.index("--thinking") + 1] == "medium"
+            assert args[args.index("--tools") + 1] == "read,bash,grep,find,ls" and "--session" not in args
+            meta = last(run)
+            assert meta["session"] == "s1"
+            assert meta["rounds"][0]["usage"] == {"input_tokens": 115, "cached_input_tokens": 10, "output_tokens": 20}, meta
+            assert not (run / "pi/models.json").exists()
+            # Follow-ups keep the session; only the last assistant message decides, and all turns count in usage.
+            told, again = check(0, "", "pi", "--run-dir", run, text="more")
+            assert again == run and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
+            assert told["args"][told["args"].index("--session") + 1] == "s1"
+            assert not (run / "pi/models.json").exists()
+            told, run = check(0, "[pi | model: org/model", "pi", "--model", "org/model")
+            assert told["models"]["providers"].keys() == {"local"} and not (run / "pi/models.json").exists()
+            told, run = check(0, "[pi | model: local-model", "pi", text="RETRY")
+            assert last(run)["rounds"][0]["usage"] == {"input_tokens": 116, "cached_input_tokens": 10, "output_tokens": 22}
+            check(0, "| note: The answer was cut off |", "pi", text="LENGTH")
+            # Failures: Pi exits 0, so its events decide; the copied config always goes.
+            check(2, "only runs models on this computer", "pi", "--model", "cloud/cloud-model")
+            check(2, "only runs models on this computer", "pi", "--model", "far")
+            _, run = check(0, "[pi | model: local-model", "pi", "--model", "second/local-model")
+            told, _ = check(0, "", "pi", "--run-dir", run)
+            assert told["models"]["providers"].keys() == {"second"}, "a follow-up moved to another provider"
+            check(2, "Usable local ids: local-model, org/model\n", "pi", "--model", "nope")
+            check(2, "Add the model server to Pi's models.json", "pi", PI_CODING_AGENT_DIR=str(home / "no-pi"))
+            before = len(list(runs.glob("*/*")))
+            check(2, "pi seat cannot write", "pi", "--write", "auto")
+            assert len(list(runs.glob("*/*"))) == before
+            told, run = check(1, "does not answer and must be started", "pi", text="FAIL")
+            assert run is not None and not (run / "pi/models.json").exists()
+            told, run = check(0, "", "pi", "--no-files")
+            assert "--no-tools" in told["args"] and "--tools" not in told["args"]
+            assert Path(told["cwd"]) == run / "empty" and last(run)["no_files"] is True and not (run / "pi/models.json").exists()
+
+            def wait_for_pi():
+                for _ in range(200):
+                    locks = list(runs.glob("*/*/round.lock"))
+                    if locks and locks[0].read_text():
+                        return locks[0].parent, int(locks[0].read_text())
+                    time.sleep(0.05)
+                raise AssertionError("pi never started")
+
+            slow = start("pi", text="SLOW")
+            run, pid = wait_for_pi()
+            assert (run / "pi/models.json").exists() and os.getpgid(pid) == pid
+            os.killpg(pid, signal.SIGTERM)
+            out, err = slow.communicate(timeout=20)
+            assert slow.returncode == 1 and "It was stopped" in err, (slow.returncode, out, err)
+            assert not (run / "pi/models.json").exists()
+        else:
+            check(2, "local models need macOS", "pi")
+
         (home / f"bin/agy{EXE}").unlink()
         check(6, "agy is not installed", "gemini")
 

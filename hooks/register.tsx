@@ -1,14 +1,16 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import type { Agent, HandOff, Limits, Spent } from '../types'
+import { brandOf, CUT, isReport, type Seat, seatOf, taskOf, whyCut } from './helpers'
 import { GLYPH, ICON, LOGO } from './icons'
+import { logoOf } from './makers'
 import {
-  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, stamp,
+  askedLine, BRAND, duration, flow, grouped, guestStep, guestsOf, handOffTotal, homeOf, isClaudes, isCutOff, isGuest, isLive, isRelay, isRunOf, isQuiet, limitsOf, lineOf, merge, modelName, movedLine, price, runError, sizeOf, slugOf, stamp,
   memoryOf, stepOf, timeOf, trim, usageOf, whenOf, whoOf,
 } from './logic'
 import { type Call, LIST, processesOf, strayId, straysOf, treeOf } from './scan'
-import { drawTerminal } from './terminal'
+import { drawEnding, drawTerminal } from './terminal'
 
 const NAME = 'agentstrip'
 // Heads its section in the app's side panel, beside Connectors and Usage.
@@ -41,6 +43,9 @@ let isFreeing = false
 let autoOpen = 'not tried'
 let lastStop = 'not pressed'
 let lastAlert = 'none yet'
+// How each round of a helper ended, by the call that asked for it.
+const endings = new Map<string, Agent>()
+let lastReport = 'none drawn yet'
 // The strip button the person moved to or clicked last.
 let focused: string | undefined
 
@@ -100,9 +105,9 @@ async function add($: $, agent: Agent) {
 const firstLine = (text: string) =>
   (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
 
-// ---- Codex, Gemini and local runs, read from the run folder that scripts/ask.py or scripts/local.py writes ----
+// ---- Codex, Gemini, local and OpenRouter runs, read from the run folder that scripts/ask.py or openrouter.py writes ----
 
-type Meta = { model?: string | null; rounds: { ok?: boolean; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
+type Meta = { model?: string | null; rounds: { ok?: boolean; cost?: number | null; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
 const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
   try {
     const meta = JSON.parse(await $.fs.read(`${dir}/meta.json`)) as Meta
@@ -112,15 +117,22 @@ const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
   }
 }
 
-async function findRun($: $, a: Agent, taken: Set<string>) {
+async function findRun($: $, a: Agent, taken: Set<string>, list: readonly Agent[]) {
   const home = homeOf($.plugin.root)
   if (!home) return undefined
   const root = `${home}/.agentstrip/runs/${stamp(a.start).day}`
-  return (await $.fs.list(root).catch(() => []))
+  const dirs = (await $.fs.list(root).catch(() => []))
     .filter(r => r.kind === 'dir' && isRunOf(r.name, a))
     .map(r => `${root}/${r.name}`)
     .sort()
-    .find(dir => !taken.has(dir))
+    .filter(dir => !taken.has(dir))
+  if (a.brand !== 'openrouter' || !a.model) return dirs[0]
+  // One brief sent to two models at once gives folders alike but for the model, and the wrong one draws the wrong logo.
+  const models = await Promise.all(dirs.map(async dir => (await readMeta($, dir))?.model))
+  const mine = models.indexOf(a.model)
+  if (mine >= 0) return dirs[mine]
+  const others = list.filter(o => o.id !== a.id && o.brand === 'openrouter' && !o.runDir && isLive(o)).map(o => o.model)
+  return dirs.find((_, i) => !others.includes(models[i] ?? ''))
 }
 
 const isWindows = ($: $) => /^[A-Za-z]:/.test($.plugin.root)
@@ -177,7 +189,7 @@ async function pollGuests($: $, now: number) {
   const list = await read($, agentsAtom)
   const taken = new Set(list.flatMap(a => a.runDir ?? []))
   for (const a of list.filter(g => g.rounds !== undefined && isLive(g))) {
-    const runDir = a.runDir ?? (await findRun($, a, taken))
+    const runDir = a.runDir ?? (await findRun($, a, taken, list))
     if (runDir) taken.add(runDir)
     const meta = runDir ? await readMeta($, runDir) : undefined
     if (!runDir || !meta) {
@@ -195,17 +207,96 @@ async function pollGuests($: $, now: number) {
       if (runDir !== a.runDir || seen !== a.seen || model !== a.model || step !== a.step) await patch($, a.id, () => ({ runDir, seen, model, step }))
       continue
     }
-    const status = isDead || (a.isStopping && !round?.ok) ? 'stopped' : round?.ok ? 'done' : 'failed'
+    // The app's own Stop reaches the launcher without a word to this strip.
+    const status = isDead || (!round?.ok && (a.isStopping || round?.error === 'It was stopped')) ? 'stopped' : round?.ok ? 'done' : 'failed'
     const answer = round?.ok ? (await $.fs.read(`${runDir}/r${(a.rounds ?? 0) + 1}-answer.md`).catch(() => '')).replace(/[#*`\s]+/g, ' ').trim().slice(0, 500) : ''
     const step = a.isStopping && status === 'stopped' ? a.step : isDead ? 'Ended early' : round?.ok ? answer || 'Answer ready' : runError(round?.error)
-    // A follow-up round may report its whole conversation's tokens again, so only a first round's count is sure.
-    const use = a.rounds === 0 ? round?.usage : undefined
+    // A follow-up round may report its whole conversation's tokens again, so only a first round's count is sure. Pi reports each round alone.
+    const use = a.rounds === 0 || a.brand === 'local' ? round?.usage : undefined
     const spent = Number(use?.output_tokens) || 0
     // Codex counts reused text inside its input. Gemini reports it apart, so there is nothing to take off.
     const input = Math.max(0, (Number(use?.input_tokens) || 0) - (Number(use?.cached_input_tokens) || 0))
-    await patch($, a.id, () => ({ runDir, seen, model, status, step, end: now, tokens: spent, input }))
+    const cost = typeof round?.cost === 'number' ? { cost: round.cost } : {}
+    await patch($, a.id, x => ({ runDir, seen, model, status, step, end: now, tokens: x.tokens + spent, input: (x.input ?? 0) + input, ...cost }))
     announce($, [{ ...a, status }])
   }
+}
+
+// ---- Agents of Claude's Agent tool that another program answers (agents/*.md) ----
+
+// Each agent's last answer, for when the engine asks the same turn for one more step.
+const answers = new Map<string, { turnId: string; text: string }>()
+// What each agent was asked last, and in which permission mode. The messages of an agent leave out what a follow-up asked.
+const asked = new Map<string, { prompt?: string; isAuto: boolean }>()
+
+/** Runs the launcher on what the agent was asked last. It never throws: a failed hook would let Claude's own model answer instead. */
+async function runHelper($: $, agentId: string, seat: Seat): Promise<string> {
+  const row = (await read($, agentsAtom)).find(a => a.id === agentId)
+  const file = `${homeOf($.plugin.root) ?? ''}/.agentstrip/briefs/${row?.brief || agentId}.md`
+  let out = ''
+  let code: number | null = 1
+  try {
+    let prompt = asked.get(agentId)?.prompt
+    if (prompt === undefined) {
+      if (answers.has(agentId)) return (out = 'The follow-up did not arrive. Send it again.')
+      const said = await $.session.messages({ agentId })
+      if ('deny' in said) return (out = `Its task could not be read: ${said.deny}`)
+      prompt = said.find(m => m.role === 'user' && m.text.trim())?.text ?? ''
+    }
+    // Used once: an old question must never be asked again as if it were the new one.
+    asked.set(agentId, { isAuto: asked.get(agentId)?.isAuto ?? false })
+    const { options, brief } = taskOf(prompt)
+    if (seat === 'openrouter' && (answers.has(agentId) || row?.runDir)) return (out = 'An OpenRouter run has one round. Start a new agent, with all it needs in the prompt.')
+    await $.fs.write(file, brief)
+    const argv = [isWindows($) ? 'python' : 'python3', `${$.plugin.root}/scripts/${seat === 'openrouter' ? 'openrouter' : 'ask'}.py`, ...(seat === 'openrouter' ? [] : [seat]),
+      ...options, '--brief', file, ...(row?.runDir && !options.some(o => o.startsWith('--run-dir')) ? ['--run-dir', row.runDir] : [])]
+    // A deny rule of the person's for this command holds here too.
+    const verdict = await $.tool.check({ tool: 'Bash', input: { command: argv.map(a => (/^[\w./:=-]+$/.test(a) ? a : JSON.stringify(a))).join(' ') } })
+    if (verdict.decision === 'deny') return (out = `Not started: ${verdict.reason ?? 'your permission rules deny the command'}`)
+    // Reading is what any subagent may do. For more, the person is asked, and only a command can ask them; auto mode has reviewed the prompt.
+    if (verdict.decision !== 'allow' && !asked.get(agentId)?.isAuto && options.some(o => /^--(write|network)/.test(o)))
+      return (out = 'Not started: --write and --network need the user\'s OK. Run the same with the ask.py command, which asks for it.')
+    const run = $.process.spawn({ argv })
+    let errors = ''
+    for await (const piece of run) piece.stream === 'stderr' ? (errors += piece.text) : (out += piece.text)
+    code = (await run.result).code
+    // A short run can end before the poll finds its folder, and a follow-up needs it.
+    const runDir = /\| run-dir: ([^\]\n]+)\]\s*$/.exec(out)?.[1]
+    if (runDir) await patch($, agentId, () => ({ runDir: runDir.replace(/\\/g, '/') }))
+    if (code !== 0) out = `${errors.trim()}\n${out.trim()}`.trim()
+    // The folder is for a follow-up by command. This agent is asked again by itself.
+    return out.trim().replace(/ \| run-dir: [^\]\n]+(?=\]$)/, '') || 'It gave no answer.'
+  } catch (err) {
+    return (out = whyCut(err))
+  } finally {
+    // The launcher removes it once copied. This is for one that never got that far.
+    await $.fs.remove(file).catch(() => undefined)
+    // A round the launcher did not record is one the poll cannot end.
+    const now = await $.clock.now().catch(() => 0)
+    const kept = code !== 0 && row?.runDir ? await readMeta($, row.runDir) : undefined
+    if (code !== 0 && row) await patch($, agentId, a => ((a.runDir && (kept?.rounds.length ?? 1) > (a.rounds ?? 0)) || !isLive(a) ? {} : { status: out === CUT ? 'stopped' : 'failed', step: runError(out.replace(/^\w+\.py: /, '')), end: now }))
+  }
+}
+
+/** One step of such an agent, answered without Claude's model. */
+async function* helperStep($: $, e: TurnStepInput, agentId: string, seat: Seat): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  const known = answers.get(agentId)?.turnId === e.turnId ? answers.get(agentId)!.text : undefined
+  const text = known ?? (await runHelper($, agentId, seat))
+  answers.set(agentId, { turnId: e.turnId, text })
+  const base = { turnId: e.turnId, index: e.index, usage: null }
+  // In auto mode only this tool delivers a report, unless the person's settings turned it off; elsewhere it does not exist.
+  // If the guess is wrong, the engine asks for one more step.
+  const isOff = /^(1|true|yes|on)$/i.test((await $.env.get('CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK').catch(() => '')) ?? '')
+  if ((known === undefined) === (!isOff && Boolean(asked.get(agentId)?.isAuto))) {
+    const [name, input] = ['SubagentHandback', { message: text }]
+    yield { kind: 'tool', index: 0, id: `toolu_${e.turnId.replace(/-/g, '')}`, name }
+    yield { kind: 'input', index: 0, json: JSON.stringify(input) }
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+    return { ...base, answer: '', toolUses: [{ name, input }], stopReason: 'tool_use' }
+  }
+  yield { kind: 'text', index: 0, text }
+  yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  return { ...base, answer: text, toolUses: [], stopReason: 'end_turn' }
 }
 
 // ---- Agents that a plain command started, found in the process list ----
@@ -373,12 +464,12 @@ async function freeLocal($: $): Promise<string> {
   isFreeing = true
   await update($, noteAtom, () => '')
   await update($, freedAtom, () => -1)
-  const ran = await $.process.run(['python3', `${$.plugin.root}/scripts/local.py`, '--free']).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
+  const ran = await $.process.run(['python3', `${$.plugin.root}/scripts/free.py`]).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
   isFreeing = false
   const now = await $.clock.now()
   await update($, freedAtom, () => (ran.exitCode === 0 ? now : 0))
   if (ran.exitCode === 0) return `${ran.stdout.trim()}.`
-  const why = `The local model was not unloaded: ${ran.stderr.trim().replace(/^local\.py: /, '') || 'no reason given'}.`
+  const why = `The local model was not unloaded: ${ran.stderr.trim().replace(/^free\.py: /, '') || 'no reason given'}.`
   await update($, noteAtom, () => why)
   return why
 }
@@ -447,8 +538,33 @@ export const register: Register = on => {
 
   on('agent.spawn', async ($, e, next) => {
     const start = await $.clock.now()
+    const seat = seatOf(e.subagentType)
+    const ask = { prompt: e.prompt, isAuto: e.permissionMode === 'auto' }
+    // A follow-up: before its turn begins.
+    if (seat && e.resume) asked.set(e.resume.agentId, ask)
     const made = await next(e)
-    if (made.deny === undefined && made.agentId)
+    if (seat && made.agentId && !e.resume && !answers.has(made.agentId)) asked.set(made.agentId, ask)
+    if (made.deny === undefined && made.agentId && seat) {
+      const old = (await read($, agentsAtom)).find(a => a.id === made.agentId)
+      const before = old?.runDir ? await readMeta($, old.runDir) : undefined
+      await add($, {
+        id: made.agentId,
+        toolUseIds: [e.tool_use_id],
+        ...(e.parentAgentId ? { parentId: e.parentAgentId } : {}),
+        brand: brandOf(seat),
+        name: old?.name || e.description || `${BRAND[brandOf(seat)]} task`,
+        model: taskOf(e.prompt).model || old?.model || '',
+        isBackground: e.background === true,
+        status: 'running',
+        step: 'Working',
+        tokens: 0,
+        start,
+        seen: start,
+        // With its id in the name, no other run's folder can be taken for this one's.
+        brief: old?.brief || slugOf(`${made.agentId.slice(0, 8)} ${e.description}`),
+        rounds: before?.rounds.length ?? 0,
+      }).catch(() => undefined)
+    } else if (made.deny === undefined && made.agentId)
       await add($, {
         id: made.agentId,
         toolUseIds: [e.tool_use_id],
@@ -470,6 +586,8 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
     const id = e.agentId
+    const seat = seatOf((await $.agent.list()).find(a => a.id === id)?.type)
+    if (seat) return yield* helperStep($, e, id, seat)
     const began = await $.clock.now()
     // A step of an ended agent means it was given more work.
     await patch($, id, a => ({ seen: began, step: 'Thinking', ...(isLive(a) ? {} : { status: 'running', start: began, end: undefined }) }))
@@ -482,7 +600,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const line = firstLine(e.answer)
-    if (e.agentId && line) await patch($, e.agentId, () => ({ step: line }))
+    if (e.agentId && line) await patch($, e.agentId, a => (isClaudes(a) ? { step: line } : {}))
     return next(e)
   })
 
@@ -502,8 +620,8 @@ export const register: Register = on => {
         ...(e.agentId ? { parentId: e.agentId } : {}),
         brand: guest.brand,
         // Claude's own words for the command tell two Codex rows apart; one command with two guests has only one.
-        name: (guests.length === 1 && description) || (guest.brand === 'local' ? 'Local task' : `${BRAND[guest.brand]} second opinion`),
-        model: '',
+        name: (guests.length === 1 && description) || (guest.brand === 'local' || guest.brand === 'openrouter' ? `${BRAND[guest.brand]} task` : `${BRAND[guest.brand]} second opinion`),
+        model: guest.model,
         isBackground: true,
         status: 'running',
         step: 'Working',
@@ -547,9 +665,9 @@ export const register: Register = on => {
     const { version } = await $.session.version()
     return {
       isTextDisplayOnly: true,
-      text: [`agentstrip 0.11.1 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
+      text: [`agentstrip 0.13.0 on Claude Code ${version}`, `Agents: ${list.length}`, ...rows,
         `Usage: ${usage || 'none'}`, `Codex limits: ${limits || 'none'}`,
-        `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`,
+        `Opened by itself: ${autoOpen}`, `Last stop: ${lastStop}`, `Last alert: ${lastAlert}`, `Last helper report: ${lastReport}`,
         `Note: ${(await read($, noteAtom)) || 'none'}`].join('\n'),
     }
   })
@@ -636,7 +754,7 @@ export const register: Register = on => {
               <Button key={`open-${a.id}`} plain label={`${a.name}, ${who}, details`} onPress={() => toggle($, a.id)}>
                 <Box flexDirection="row" gap="xs" alignItems="center" width="100%" minHeight={depth ? 1.8 : 2.2}
                   paddingLeft={left} paddingRight={canStop ? 5.6 : SIDE} paddingY={live ? (depth ? 0.6 : 0.8) : 0}>
-                  {Svg && <Svg source={LOGO[a.brand]} alt={BRAND[a.brand]} width={16} height={16} />}
+                  {Svg && <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : BRAND[a.brand]} width={16} height={16} />}
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
                     <Box flexDirection="row" gap={0.6} alignItems="center" minWidth={0}>
                       <Box flexShrink={1} minWidth={0}>
@@ -701,7 +819,7 @@ export const register: Register = on => {
             const tone = isQuiet(list, a, now) ? 'warning' : a.status === 'failed' ? 'error' : undefined
             return (
               <Box key={`glance-${a.id}`} flexDirection="row" gap="xs" alignItems="center" width="100%" height={Svg ? 1.6 : 1} paddingLeft={depth * STEP}>
-                {Svg && <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />}
+                {Svg && <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : a.brand} width={16} height={16} />}
                 <Box flexGrow={1} flexShrink={1} minWidth={0}><Text wrap="truncate-end" {...(isLive(a) ? {} : { dimColor: true })}>{a.name}</Text></Box>
                 <Box flexShrink={0}>
                   <Text size="footnote" tabular {...(tone ? { color: tone } : { dimColor: true })}>
@@ -869,6 +987,30 @@ export const register: Register = on => {
 
   // ---- The row in the chat ----
 
+  // Claude reads a helper's report and tells what matters, and the strip keeps the answer, so the chat does not show it too.
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    const { task } = e.props
+    if (e.surface === 'terminal' && task?.toolUseId && task.status === 'completed') {
+      const a = (await read($, agentsAtom)).find(a => a.id === task.id && a.rounds !== undefined)
+      // A follow-up starts the row anew, and the chat's older line must keep saying how its own round ended.
+      if (a && !isLive(a) && a.toolUseIds.at(-1) === task.toolUseId) endings.set(task.toolUseId, a)
+      const ended = endings.get(task.toolUseId)
+      if (ended && ended.status !== 'done') return drawEnding($.ui.resolve(e), ended, task.durationMs === undefined ? '' : duration(task.durationMs))
+    }
+    if (e.props.isExpanded || !e.props.from || !isReport(e.props.from.name, e.props.text)) return next(e)
+    lastReport = `hidden (${e.surface})`
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+
+  // The terminal's own agent list under the prompt: in a narrow window it is all there is until /strip.
+  on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || !seatOf(e.props.type)) return next(e)
+    const list = await read($, agentsAtom)
+    const a = list.find(a => a.id === e.props.id)
+    return next(a ? { ...e, props: { ...e.props, label: `${a.name} · ${whoOf(a)} · ${lineOf(list, a)}` } } : e)
+  })
+
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.surface !== 'desktop' || e.props.isExpanded) return next(e)
     const isShell = e.props.tool === 'Bash' || e.props.tool === 'PowerShell'
@@ -890,7 +1032,7 @@ export const register: Register = on => {
             <Button key={`chat-${a.id}`} plain label={`${a.name}, ${timeOf(list, a, now)}`}
               onPress={() => (isClaudes(a) ? view($, a.id) : showInStrip($, a.id))}>
               <Box flexDirection="row" gap={1} alignItems="center" width="100%">
-                <Svg source={LOGO[a.brand]} alt={a.brand} width={16} height={16} />
+                <Svg source={logoOf(a)} alt={a.brand === 'openrouter' ? whoOf(a) : a.brand} width={16} height={16} />
                 <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end">{a.name}</Text></Box>
                 <Box flexGrow={1} flexShrink={100} minWidth={0}>
                   <Text size="footnote" dimColor wrap="truncate-end">
