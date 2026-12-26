@@ -13,14 +13,14 @@ export type Agent = {
   status: Status
   step: string
   tokens: number
-  /** Runs of ask.py, local.py and openrouter.py only: what it read, without reused text. */
+  /** Runs of ask.py and openrouter.py only: what it read, without reused text. */
   input?: number
   cost?: number
   isStopping?: boolean
   start: number
   seen: number
   end?: number
-  /** Runs of ask.py, local.py and openrouter.py only: its folder once known, the brief's file name, and the rounds it held at the start. */
+  /** Runs of ask.py and openrouter.py only: its folder once known, the brief's file name, and the rounds it held at the start. */
   runDir?: string
   brief?: string
   rounds?: number

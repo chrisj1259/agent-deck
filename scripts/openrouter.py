@@ -20,6 +20,7 @@ import shutil
 import signal
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -28,11 +29,13 @@ from pathlib import Path
 if os.name == "nt":
     sys.exit("OpenRouter models need macOS for now.")
 
-from ask import HOME, Failed, catch_stops, folded, new_name, refuse_guest, write_meta
-from local import MIN_CONTEXT, result, run_codex
+from ask import HOME, Failed, catch_stops, events, folded, new_name, refuse_guest, watch, write_meta
 
 URL = "https://openrouter.ai/api/v1"
 KEY_ENV = "OPENROUTER_API_KEY"
+# Codex's own instructions and a few read files already take about 12,000 tokens.
+MIN_CONTEXT = 16000
+OFF = ("apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "unbounded_connection_retries")
 TRACE = b" codex_api::sse::responses: "
 # `-s read-only` would let the model read the whole disk. This lets it read the project, and nothing of its .env files.
 # Codex itself reads AGENTS.md files and skills outside that sandbox, and would send them along.
@@ -150,6 +153,52 @@ class Trace:
             part.replace(self.log)
 
 
+def run_codex(codex, run_dir, cwd, url, key, model, context, timeout, provider, sandbox, values, off, env):
+    """Starts Codex against OpenRouter and waits for it."""
+    text = json.dumps  # A JSON string is a TOML string too.
+    name, label, key_env = provider
+    table = f'{{name="{label}",base_url={text(url)},wire_api="responses"' + (f',env_key="{key_env}"' if key else "") + "}"
+    cmd = [codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+           *sandbox, "-C", str(cwd), "--web-search", "disabled", "-m", model, "-o", str(run_dir / "r1-answer.md")]
+    # `agents.enabled`: models in Codex's own list get `spawn_agent` despite `--disable multi_agent`.
+    for value in ("agents.enabled=false", 'approval_policy="never"', "analytics.enabled=false", "check_for_update_on_startup=false",
+                  'shell_environment_policy.inherit="core"', f'model_provider="{name}"', f"model_providers.{name}={table}",
+                  *([f"model_context_window={int(context)}"] if context else []), *values):
+        cmd += ["-c", value]
+    for feature in (*OFF, *off):
+        cmd += ["--disable", feature]
+    if key:
+        env = {**env, key_env: key}
+    # An empty Codex home: no sign-in, no saved settings, and its own logs go when the run ends.
+    home = tempfile.mkdtemp(prefix="agentstrip-")
+    try:
+        env = {**env, "CODEX_HOME": home, "HOME": home}
+        return watch(cmd + ["-"], cwd, env, run_dir, timeout)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def result(run_dir, code):
+    """The answer and token counts, or why there is none."""
+    usage, problem = None, ""
+    for event in events(run_dir):
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage") or {}
+        elif event.get("type") == "turn.failed":
+            problem = (event.get("error") or {}).get("message") or ""
+        elif event.get("type") == "error":
+            problem = event.get("message") or problem
+    answer_file = run_dir / "r1-answer.md"
+    answer = answer_file.read_text(encoding="utf-8", errors="replace").strip() if answer_file.exists() else ""
+    if code == 0 and usage is not None and answer:
+        return answer, usage
+    if code in (-signal.SIGTERM, 128 + signal.SIGTERM):
+        raise Failed("It was stopped")
+    if code == 2 and "unexpected argument" in (run_dir / "r1-stderr.log").read_text(encoding="utf-8", errors="replace"):
+        raise Failed("This Codex is too old for the model. Update it", 6)
+    raise Failed(problem or ("The model gave no answer" if code == 0 else f"Codex ended early, with code {code}"))
+
+
 def explain(err):
     """Codex's words for a refusal, as a plain sentence. The strip shows the first one."""
     text = str(err)
@@ -208,7 +257,7 @@ def main():
         try:
             code = run_codex(codex, run_dir, a.cwd.resolve(), URL, key, a.model, entry["context_length"], a.timeout,
                              provider=("openrouter", "OpenRouter", KEY_ENV), sandbox=(), values=SETTINGS,
-                             off=("goals", "view_image"), own_home=True,
+                             off=("goals", "view_image"),
                              # Codex sends the repository's remote addresses and commit along; its own git must fail.
                              env={**os.environ, "RUST_LOG": "error,codex_api::sse::responses=trace", "GIT_DIR": os.devnull})
         finally:

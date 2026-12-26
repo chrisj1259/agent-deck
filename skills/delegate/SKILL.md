@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: How to choose, brief, run and check another agent - Codex (OpenAI), Gemini (Antigravity), Claude or a local model - from whichever agent you are. Use before handing work to any other agent, by your own choice or when the user says "second opinion", "ask Codex", "ask Gemini", "ask Claude", "ask another model", "have Codex build this", "review this with another model" or "go back and forth". Not for small edits or questions you can settle yourself.
+description: How to choose, brief, run and check another agent - Codex (OpenAI), Gemini (Antigravity), Claude or a local model - from whichever agent you are. Use before handing work to any other agent, by your own choice or when the user says "second opinion", "ask Codex", "ask Gemini", "ask Claude", "ask another model", "local model", "LM Studio", "Ollama", "ask Qwen", "run it on my Mac", "have Codex build this", "review this with another model" or "go back and forth". Not for small edits or questions you can settle yourself.
 ---
 
 # Working with other agents
@@ -22,7 +22,7 @@ Use one helper. Use two only when the user asks, or suggest it for a decision th
 | **Codex** | Code review, hard bugs, building and testing | Searches the project and reads git by itself. The only one here that can run commands | `ask.py codex` |
 | **Gemini** | A second opinion on a plan, design or text; web research | Cannot search, list folders or run anything: give the full path of every file, and paste in diffs and output. Its weekly quota can be small; `agy usage` shows it without using any. Put pasted material first and the question last, and say how much detail you want | `ask.py gemini` |
 | **Claude** | Wide searches, careful writing, parallel parts | Through `ask.py` it can search files, but not run commands or git. The Agent tool's own agents have the tools and permissions of your session | In Claude Code: the Agent tool, never `ask.py`. Elsewhere: `ask.py claude` |
-| **Local model** | Small reading jobs: summarize, find, explain | Slower and weaker, one run at a time, macOS only | The `local` skill |
+| **Local model** | Small reading jobs: summarize, find, explain | Runs through Pi on this Mac, macOS only. Slower and weaker: ask one question with few instructions, have it quote the line it relies on, and check the answer. It can search and run read-only commands, has no web and cannot build. See [Local model](#local-model) | `ask.py pi` |
 | **OpenRouter** | A small reading job on a model only it has: Grok, DeepSeek, Kimi, GLM, Llama, Mistral, Qwen in the cloud | Costs money and sends the work to third parties; reads one folder, macOS only | The `openrouter` skill |
 
 For a second opinion, pick another family: it finds partly different errors. Strong models still often err together, so agreement is not proof.
@@ -85,6 +85,16 @@ Add `--write`. The helper then writes only in that folder (Codex also in the sys
 Codex has no network in its commands. `--network` turns it on for one run; since it can read files outside the project too, ask the user first. A helper cannot commit.
 
 Give each writer its own files, and do not edit the same ones meanwhile. When it is done, read the whole diff and the new files (`git status` shows them), run the tests yourself, and only then bring the work into the project. Ask the user first, unless they already told you to. Remove the worktree when its work is in.
+
+## Local model
+
+`ask.py pi` uses the default model of the user's Pi settings; pass `--model <id>` only when the user names one. It works only for models on this computer.
+
+- **Before the first run,** check that the model is loaded: `lms ps` for LM Studio (`lms` may only be in `~/.lmstudio/bin`), `ollama ps` for Ollama. If it is not, or the server is off, ask the user before you start it: say which model, and that it can take a lot of memory. LM Studio may load it by itself as soon as you run. Ask at most once per session, and never download a model.
+- **After a no, or if Pi is missing:** do the task yourself if a local model was your own idea. If the user asked for one, say what is missing and ask first.
+- **To free the memory** when the user wants that: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/free.py"`, or in Claude Code tell them about `/strip free`. LM Studio only. Not unasked: other programs may use the same model.
+- **It does not keep anything from the company that runs you:** you write the task and read the answer. If the user wants that, tell them.
+- **Settings:** the user edits Pi's `models.json` themselves. It can hold keys, so do not read it or ask for a key in the chat.
 
 ## When it fails
 

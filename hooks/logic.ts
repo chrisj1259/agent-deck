@@ -111,7 +111,7 @@ export function usageOf(all: readonly Spent[]) {
     const rows = all.filter(a => a.brand === brand)
     if (rows.length === 0) return []
     const known = spent(rows.filter(a => !isRelay(a)))
-    // ask.py, local.py and openrouter.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
+    // ask.py and openrouter.py record no tokens for a run that is still going or broke off, and a relay's Codex tokens are unknown.
     const isPartial = rows.some(a => a.pid || (brand !== 'claude' && (isRelay(a) || !a.tokens)))
     return [{
       brand,
@@ -171,9 +171,19 @@ export function guestStep(log: string): string | undefined {
   for (const line of log.trimEnd().split('\n').reverse()) {
     let e
     try {
-      e = JSON.parse(line) as { step_update?: { step_type?: string; state?: string; tool_name?: string }; item?: { type?: string } }
+      e = JSON.parse(line) as { step_update?: { step_type?: string; state?: string; tool_name?: string }; item?: { type?: string }; type?: string; toolName?: string; assistantMessageEvent?: { type?: string } }
     } catch {
       continue // The first line of a tail is usually cut.
+    }
+    const turn = e.assistantMessageEvent?.type
+    if (e.type === 'tool_execution_start' || e.type === 'tool_execution_update' || e.type === 'tool_execution_end') {
+      const tool = e.toolName ?? ''
+      return tool === 'bash' ? 'Running a command' : /^(read|grep|find|ls)$/.test(tool) ? 'Reading files' : 'Thinking'
+    }
+    if (e.type === 'message_update' && turn) {
+      if (turn.startsWith('text_')) return 'Writing its answer'
+      if (turn.startsWith('thinking_') || turn.startsWith('toolcall_')) return 'Thinking'
+      continue
     }
     const kind = e.step_update?.step_type === 'tool' ? e.step_update.tool_name : (e.step_update?.step_type ?? e.item?.type)
     if (!kind) continue
@@ -245,14 +255,14 @@ export const isGuest = (command: string, runDir: string) => {
   const plain = command.replace(/\\/g, '/')
   // Both guests are started with a file inside it. The closing slash keeps out a folder whose name only begins the same.
   if (/^[A-Za-z]:/.test(runDir)) return plain.toLowerCase().includes(`${runDir.replace(/\/+$/, '').toLowerCase()}/`)
-  return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command)
+  return plain.includes(runDir) || /(^|[\\/"])(agy|codex)(\.exe)?["\s]/.test(command) || command.trim() === 'pi'
 }
 
 /** The names a run folder can hold for each brand. */
-const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'local', openrouter: 'openrouter' } as const
+const SEAT = { codex: 'codex', antigravity: 'gemini', local: 'pi', openrouter: 'openrouter' } as const
 
 /**
- * The guests a shell command starts through this repo's scripts/ask.py, scripts/local.py or scripts/openrouter.py.
+ * The guests a shell command starts through this repo's scripts/ask.py or scripts/openrouter.py.
  */
 export function guestsOf(typed: string) {
   // A command split over lines with \ (or ` in PowerShell) is one command.
@@ -262,15 +272,15 @@ export function guestsOf(typed: string) {
     const m = new RegExp(`--${flag}[= ]+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(args)
     return m?.[1] ?? m?.[2] ?? m?.[3]
   }
-  const asked = command.includes('ask.py') ? [...command.matchAll(/(?<=\s["']?)(codex|gemini)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
-  const local = [...command.matchAll(/\b(local|openrouter)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
-  return [...asked, ...local].map(([, seat, args]) => {
+  const asked = command.includes('ask.py') ? [...command.matchAll(/(?<=\s["']?)(codex|gemini|pi)["']?\s+([^\n;&|]*--(?:brief|run-dir)[^\n;&|]*)/g)] : []
+  const openrouter = [...command.matchAll(/\b(openrouter)\.py["']?\s+([^\n;&|]*--brief[^\n;&|]*)/g)]
+  return [...asked, ...openrouter].map(([, seat, args]) => {
     const dir = value(args!, 'run-dir')
     const file = (value(args!, 'brief') ?? '').split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '')
     // Only OpenRouter's is read: it draws the maker's logo before the run has written anything.
     const model = seat === 'openrouter' ? value(args!, 'model') : undefined
     return {
-      brand: seat === 'gemini' ? 'antigravity' as const : seat as 'codex' | 'local' | 'openrouter',
+      brand: seat === 'gemini' ? 'antigravity' as const : seat === 'pi' ? 'local' as const : seat as 'codex' | 'openrouter',
       model: model && !model.includes('$') ? model : '',
       // A run folder is named after the brief, cut the same way.
       brief: file.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40),

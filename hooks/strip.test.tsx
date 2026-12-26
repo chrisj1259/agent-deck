@@ -64,6 +64,29 @@ test('a guest log tells its step, past a cut first line', () => {
   expect(guestStep('')).toBe(undefined)
 })
 
+test('a Pi log tells its step from its own lines', () => {
+  const at = (line: object) => guestStep(JSON.stringify(line))
+  expect(at({ type: 'tool_execution_start', toolCallId: '1', toolName: 'bash', args: { command: 'ls' } })).toBe('Running a command')
+  expect(at({ type: 'tool_execution_update', toolName: 'grep' })).toBe('Reading files')
+  expect(at({ type: 'tool_execution_end', toolName: 'read' })).toBe('Reading files')
+  for (const toolName of ['find', 'ls']) expect(at({ type: 'tool_execution_start', toolName })).toBe('Reading files')
+  for (const kind of ['text_start', 'text_delta', 'text_end'])
+    expect(at({ type: 'message_update', usage: {}, assistantMessageEvent: { type: kind } })).toBe('Writing its answer')
+  for (const kind of ['thinking_start', 'thinking_delta', 'thinking_end', 'toolcall_start', 'toolcall_delta', 'toolcall_end'])
+    expect(at({ type: 'message_update', assistantMessageEvent: { type: kind } })).toBe('Thinking')
+  // Lines that say nothing of the step are skipped, down to the last that does.
+  const steps = [
+    { type: 'session', id: 's' },
+    { type: 'tool_execution_start', toolName: 'read' },
+    { type: 'message_end', message: { role: 'assistant', content: [] } },
+    { type: 'turn_end' },
+    { type: 'agent_end' },
+    { type: 'agent_settled' },
+  ]
+  expect(guestStep(steps.map(l => JSON.stringify(l)).join('\n'))).toBe('Reading files')
+  expect(guestStep(JSON.stringify({ type: 'agent_settled' }))).toBe(undefined)
+})
+
 test('the engine decides when an agent ends, and may take it back', async () => {
   const a = agent('a', { start: 1000, seen: 1000 })
   // A parent whose turn ended while it waits on a child is not done.
@@ -226,8 +249,8 @@ test('/strip free unloads the local model, and says why when it cannot', async (
   const first = await run()
   if (first === 'Local models need macOS for now.') return // The tests run on Windows too.
   expect(first).toBe('some-model is out of memory.')
-  expect(asked.join()).toBe('scripts/local.py --free')
-  ran = { exitCode: 5, stdout: '', stderr: 'local.py: some-model is at work for something else. Try again when it is done\n' }
+  expect(asked.join()).toBe('scripts/free.py')
+  ran = { exitCode: 5, stdout: '', stderr: 'free.py: some-model is at work for something else. Try again when it is done\n' }
   expect(await run()).toBe('The local model was not unloaded: some-model is at work for something else. Try again when it is done.')
 })
 
@@ -288,11 +311,17 @@ test('a guest finds its run by the folder name, and tells why it failed', () => 
 })
 
 test('a local run is known by its launcher, and goes by its model', () => {
-  const found = guestsOf('python3 "/x/scripts/local.py" --brief "/tmp/Find: Dead Code.md" --cwd "/p/codex --brief"')
-  expect(found.map(g => `${g.brand}|${g.brief}`).join()).toBe('local|find-dead-code')
-  expect(guestsOf('cat scripts/local.py --brief x').length + guestsOf('python3 scripts/local_test.py').length).toBe(0)
+  const found = guestsOf('python3 "/x/scripts/ask.py" pi --brief "/tmp/Find: Dead Code.md" --cwd "/p/codex --brief" --run-dir "/tmp/my run"')
+  expect(found.map(g => `${g.brand}|${g.brief}|${g.runDir}`).join()).toBe('local|find-dead-code|/tmp/my run')
+  // The seat is only the argument itself: not a folder, a brief or a longer word.
+  expect(guestsOf('python3 "/x/pi/ask.py" codex --brief "/tmp/pi.md"').map(g => g.brand).join()).toBe('codex')
+  expect(guestsOf('python3 scripts/ask.py pip --brief b.md').length + guestsOf('python3 scripts/ask.py python --brief b.md').length).toBe(0)
+  expect(guestsOf('cat scripts/ask.py pi --brief x').length).toBe(0)
+  // The launcher's path may sit in a variable.
+  expect(guestsOf('A=/x/ask.py; python3 "$A" pi --brief b.md').map(g => g.brand).join()).toBe('local')
   const a = agent('l', { brand: 'local', brief: 'find-dead-code', rounds: 0, model: '', start: new Date(2026, 11, 23, 11, 3, 24, 700).getTime() })
-  expect(isRunOf('110325-local-find-dead-code-5079', a)).toBe(true)
+  expect(isRunOf('110325-pi-find-dead-code-5079', a)).toBe(true)
+  expect(isRunOf('110325-local-find-dead-code-5079', a)).toBe(false)
   expect(isRunOf('110325-gemini-find-dead-code-5079', a)).toBe(false)
   expect(isRunOf('110325-codex-find-dead-code-5079', a)).toBe(false)
   expect(whoOf(a)).toBe('Local')
@@ -316,6 +345,11 @@ test('Windows paths and command lines are read like the Mac ones', () => {
   expect(isGuest('C:\\Windows\\explorer.exe', 'D:/r')).toBe(false)
   // Another run, whose folder only begins the same.
   expect(isGuest('node.exe D:\\r\\one0\\job.js', 'D:/r/one')).toBe(false)
+  // The Pi guest is a bare program name, and only that.
+  expect(isGuest('pi', '/r')).toBe(true)
+  expect(isGuest('  pi  ', '/r')).toBe(true)
+  expect(isGuest('pip', '/r')).toBe(false)
+  expect(isGuest('/x/pi-something', '/r')).toBe(false)
 })
 
 test('usage adds up per brand, and a relay\'s tokens are never Codex\'s', () => {
@@ -462,19 +496,19 @@ test('a local run is found in its own folder, shows its model and step, and brin
   const listed: string[] = []
   on('fs.list', (_, e) => {
     listed.push(e.path)
-    return { value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? [{ name: '110324-local-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
+    return { value: e.path.replace(/\\/g, '/').endsWith('/.agentstrip/runs/20261223') ? [{ name: '110324-pi-b-12ab', kind: 'dir', size: 0, mtimeMs: now }] : [] } as never
   })
   let rounds: unknown[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 99, mtimeMs: now } }) as never)
   on('process.run', () => ({ value: { exitCode: 0, stdout: '4242 codex exec', stderr: '' } }) as never)
   on('fs.read', (_, e) => ({
     value: e.path.endsWith('meta.json') ? JSON.stringify({ model: 'some-model', rounds })
-      : e.path.endsWith('.jsonl') ? '{"type":"item.started","item":{"type":"command_execution"}}'
+      : e.path.endsWith('.jsonl') ? '{"type":"tool_execution_start","toolCallId":"1","toolName":"bash","args":{"command":"ls"}}'
       : e.path.endsWith('.lock') ? '4242' : e.path.endsWith('answer.md') ? 'All good' : '',
   }))
   on('tool.run', () => ({ result: {}, text: '' }) as never)
   await $.session.start(START)
-  const command = 'python3 "/x/scripts/local.py" --brief /tmp/b.md --cwd /p'
+  const command = 'python3 "/x/scripts/ask.py" pi --brief /tmp/b.md --cwd /p'
   await $.tool.run({ tool: 'Bash', tool_use_id: 'l1', command, input: { command } } as never)
   const text = async () => {
     const pane = await $.ui.mount({ plugin: 'agentstrip', component: 'Pane', requestId: 'agentstrip', props: paneProps, surface: 'desktop' })

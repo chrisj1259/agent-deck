@@ -14,7 +14,7 @@ from pathlib import Path
 ASK = Path(__file__).with_name("ask.py")
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
-# One fake for all three: it writes down how it was called, then answers in that program's own format.
+# One fake for all of them: it writes down how it was called, then answers in that program's own format.
 FAKE = """import json, os, sys, time
 args, me, brief = sys.argv[1:], os.path.basename(sys.argv[0]).split(".")[0], sys.stdin.read()
 if me == "agy": brief = open(args[-1].split("brief at ")[1].split(" with read_file")[0]).read()
@@ -33,6 +33,30 @@ elif me == "agy":
     print(json.dumps({"event": "step_update", "step_update": {"tool_name": "write_file", "state": "ERROR"}}))
     print(json.dumps({"event": "result", "result": {"conversation_id": "s1", "status": "ERROR" if bad else "SUCCESS",
         "error": "quota reached" if bad else "", "response": "" if bad else said, "usage": {"output_tokens": 20}}}))
+elif me == "pi":
+    folder = os.environ["PI_CODING_AGENT_DIR"]
+    try:
+        open(os.path.join(os.getcwd(), "pi-wrote.txt"), "w").write("x")
+        wrote = True
+    except OSError:
+        wrote = False
+    report = {"args": args, "cwd": os.getcwd(), "guest": os.environ.get("AGENTSTRIP_GUEST"), "brief": brief,
+        "pi_dir": folder, "models": json.load(open(os.path.join(folder, "models.json"))),
+        "no_proxy": os.environ.get("NO_PROXY"), "bin": os.path.islink(os.path.join(folder, "bin")), "wrote": wrote}
+    said = json.dumps(report)
+    print(json.dumps({"type": "session", "id": "s1"}), flush=True)
+    def turn(stop, content, usage, error=""):
+        print(json.dumps({"type": "message_end", "message": {"role": "assistant", "model": "m", "stopReason": stop,
+            "errorMessage": error, "content": content, "usage": usage}}), flush=True)
+    use = {"input": 100, "output": 20, "cacheRead": 10, "cacheWrite": 5}
+    if "RETRY" in brief:
+        turn("error", [], {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}, "Connection error.: bad port")
+    if bad:
+        turn("error", [{"type": "text", "text": "partial"}], use, "Connection error.: bad port")
+    elif "LENGTH" in brief:
+        turn("length", [{"type": "text", "text": said}], use)
+    else:
+        turn("stop", [{"type": "thinking", "text": "thinking"}, {"type": "text", "text": said}], use)
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "session_id": "s1", "result": "quota reached" if bad else said,
         "usage": {"output_tokens": 20}, "modelUsage": {"claude-x": {}}}))
@@ -57,14 +81,23 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["PUBLIC"] if WINDOWS else None) as tmp:
         home = Path(tmp).resolve()
         project, runs = home / "project", home / ".agentstrip/runs"
-        for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli"):
+        for d in ("bin", "project/.git", "project/sub", "apart", ".codex", "own/.codex", "other/.git", "trusted", ".gemini/antigravity-cli",
+                  ".pi/agent/bin"):
             (home / d).mkdir(parents=True)
         (home / ".codex/config.toml").write_text('model = "gpt-x"\nmodel_reasoning_effort = "low"\n[mcp_servers.mail]\nmodel = "no"\n')
         (home / "own/.codex/config.toml").write_text("")
         (home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"trustedWorkspaces": [str(home / "Trusted")]}))
-        for name in ("codex", "agy", "claude"):
+        cloud_key = "cloud-secret-key"
+        (home / ".pi/agent/models.json").write_text(json.dumps({"providers": {
+            "cloud": {"baseUrl": "https://api.example.com/v1", "api": "openai-completions", "apiKey": cloud_key, "models": [{"id": "cloud-model"}]},
+            "local": {"baseUrl": "http://127.0.0.1:1234/v1", "api": "openai-completions", "apiKey": "local-key",
+                      "models": [{"id": "local-model"}, {"id": "org/model"}]}}}))
+        (home / ".pi/agent/settings.json").write_text(json.dumps(
+            {"defaultProvider": "local", "defaultModel": "local-model", "defaultThinkingLevel": "medium"}))
+        for name in ("codex", "agy", "claude", "pi"):
             install(name, home / "bin")
-        env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "AGENTSTRIP_GUEST")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CODEX_HOME", "AGENTSTRIP_GUEST", "PI_CODING_AGENT_DIR", "NO_PROXY", "no_proxy")}
         system = [os.path.join(os.environ["SYSTEMROOT"], "System32")] if WINDOWS else ["/usr/bin", "/bin"]
         env.update(HOME=str(home), USERPROFILE=str(home), PATH=os.pathsep.join([str(home / "bin"), *system]))
 
@@ -171,6 +204,59 @@ def main():
         (run / "meta.json").write_text(json.dumps(old))
         check(0, "", "codex", "--run-dir", run)
         check(2, "started with files", "codex", "--run-dir", run, "--no-files")
+        if sys.platform == "darwin":
+            # Pi: local models through Pi's own config, with only the chosen provider and no write access.
+            told, run = check(0, "[pi | model: local-model", "pi")
+            assert "-pi-my-plan-" in run.name and told["guest"] == "1" and Path(told["cwd"]) == project and told["brief"] == "hi", told
+            assert Path(told["pi_dir"]) == run / "pi" and told["bin"] is True and told["no_proxy"] == "*"
+            assert told["models"]["providers"].keys() == {"local"} and cloud_key not in json.dumps(told)
+            assert told["wrote"] is False and not (project / "pi-wrote.txt").exists()
+            args = told["args"]
+            assert args[args.index("--model") + 1] == "local/local-model" and args[args.index("--thinking") + 1] == "medium"
+            assert args[args.index("--tools") + 1] == "read,bash,grep,find,ls" and "--session" not in args
+            meta = last(run)
+            assert meta["session"] == "s1"
+            assert meta["rounds"][0]["usage"] == {"input_tokens": 115, "cached_input_tokens": 10, "output_tokens": 20}, meta
+            assert not (run / "pi/models.json").exists()
+            # Follow-ups keep the session; only the last assistant message decides, and all turns count in usage.
+            told, again = check(0, "", "pi", "--run-dir", run, text="more")
+            assert again == run and len(last(run)["rounds"]) == 2 and told["brief"] == "more"
+            assert told["args"][told["args"].index("--session") + 1] == "s1"
+            assert not (run / "pi/models.json").exists()
+            told, run = check(0, "[pi | model: org/model", "pi", "--model", "org/model")
+            assert told["models"]["providers"].keys() == {"local"} and not (run / "pi/models.json").exists()
+            told, run = check(0, "[pi | model: local-model", "pi", text="RETRY")
+            assert last(run)["rounds"][0]["usage"] == {"input_tokens": 116, "cached_input_tokens": 10, "output_tokens": 22}
+            check(0, "| note: The answer was cut off |", "pi", text="LENGTH")
+            # Failures: Pi exits 0, so its events decide; the copied config always goes.
+            check(2, "only runs models on this computer", "pi", "--model", "cloud/cloud-model")
+            check(2, "Usable local ids: local-model, org/model", "pi", "--model", "nope")
+            check(2, "Add the model server to Pi's models.json", "pi", PI_CODING_AGENT_DIR=str(home / "no-pi"))
+            before = len(list(runs.glob("*/*")))
+            check(2, "pi seat cannot write", "pi", "--write", "auto")
+            assert len(list(runs.glob("*/*"))) == before
+            told, run = check(1, "does not answer and must be started", "pi", text="FAIL")
+            assert run is not None and not (run / "pi/models.json").exists()
+            told, run = check(0, "", "pi", "--no-files")
+            assert "--no-tools" in told["args"] and "--tools" not in told["args"]
+            assert Path(told["cwd"]) == run / "empty" and last(run)["no_files"] is True and not (run / "pi/models.json").exists()
+
+            def wait_for_pi():
+                for _ in range(200):
+                    locks = list(runs.glob("*/*/round.lock"))
+                    if locks and locks[0].read_text():
+                        return locks[0].parent, int(locks[0].read_text())
+                    time.sleep(0.05)
+                raise AssertionError("pi never started")
+
+            slow = start("pi", text="SLOW")
+            run, pid = wait_for_pi()
+            assert (run / "pi/models.json").exists() and os.getpgid(pid) == pid
+            os.killpg(pid, signal.SIGTERM)
+            out, err = slow.communicate(timeout=20)
+            assert slow.returncode == 1 and "It was stopped" in err, (slow.returncode, out, err)
+            assert not (run / "pi/models.json").exists()
+
         (home / f"bin/agy{EXE}").unlink()
         check(6, "agy is not installed", "gemini")
 

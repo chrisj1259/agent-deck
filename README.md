@@ -32,7 +32,7 @@ This project was called Agent Deck before 0.11.0. If you used it then, install i
 - **Stop** on every agent that runs in the background.
 - **Results.** Open a finished agent for its answer and tokens, a Claude agent also for its cost and transcript, and an OpenRouter run for its cost. For the others the strip shows how the answer begins; the whole of it is in the chat and in the run's folder.
 - **Usage** for this session's agents, added up per provider.
-- **Three skills.** `delegate` helps your main agent use Codex, Gemini and Claude well. `local` hands small jobs to a model on your Mac. `openrouter` hands them to any model on OpenRouter.
+- **Two skills.** `delegate` helps your main agent use Codex, Gemini, Claude and a model on your own Mac well. `openrouter` hands small jobs to any model on OpenRouter.
 - **The right logo.** A run through OpenRouter shows the logo of the company that made the model, such as DeepSeek, Grok or Mistral.
 - **Your memory back.** Unload the local model with one press when you are done with it.
 
@@ -63,7 +63,7 @@ Claude can hand work to other companies' agents. agentstrip puts them all in the
 | **Claude Code** | ✓ | ✓ | ✓ | Tokens and cost | Nothing extra |
 | **Codex** (OpenAI) | ✓ | ✓ | ✓ | Tokens, 5-hour and weekly limits | [Codex](https://developers.openai.com/codex/cli/) signed in, Python 3.8 or later |
 | **Antigravity** (Gemini) | ✓ | ✓ | ✓ | Tokens, once finished | Antigravity's `agy` signed in, Python 3.8 or later |
-| **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, Codex, Python 3.8 or later. [Setup](#local-models) |
+| **Local model** (LM Studio, Ollama, llama.cpp) | ✓ | ✓ | ✓ | Tokens, once finished | macOS, one of those programs, [Pi](https://pi.dev), Python 3.8 or later. [Setup](#local-models) |
 | **OpenRouter** (Grok, DeepSeek, Qwen, Kimi and more) | ✓ | ✓ | ✓ | Tokens and cost, once finished | macOS, an OpenRouter key, Codex, Python 3.8 or later. [Setup](#openrouter) |
 
 For Codex and Gemini, with the provider's own tool signed in, just ask Claude:
@@ -114,7 +114,7 @@ The advice comes from the makers' own prompting guides and from studies on [revi
 **From another main agent.** Codex, Antigravity, or a local model that runs in one of them can use the same skills, though the strip itself only shows in Claude Code. Both programs look in `~/.agents/skills`, so link the skills there once, from a copy of this repo:
 
 ```bash
-mkdir -p ~/.agents/skills && ln -s "$PWD/skills/delegate" "$PWD/skills/local" "$PWD/skills/openrouter" ~/.agents/skills/
+mkdir -p ~/.agents/skills && ln -s "$PWD/skills/delegate" "$PWD/skills/openrouter" ~/.agents/skills/
 ```
 
 On Windows, in PowerShell:
@@ -128,34 +128,15 @@ A main agent that works in a sandbox has to ask you to run the launcher outside 
 
 ## Local models
 
-Claude can hand small read-only tasks to a model on your own computer. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". If the server or the model is off, Claude asks before it starts anything. Nothing is ever downloaded, and a failed run is not repeated on a cloud model unless you agree.
+Claude can hand small read-only tasks to a model on your own computer, through the [Pi](https://pi.dev) coding agent. It decides by itself when that fits, or you can ask: "have the local model summarize the docs folder". A failed run is not repeated on a cloud model unless you agree.
 
-**Setup:** none, if you have a current [Codex](https://developers.openai.com/codex/cli/) (no sign-in needed) and one of these running with a model loaded:
+**Setup:** install Pi and add your model server (LM Studio, Ollama, llama.cpp or another) to `~/.pi/agent/models.json`, as in [Pi's own guide](https://pi.dev). agentstrip has no settings of its own for this: address, key and default model are Pi's. The model must be able to use tools, and 32k of context or more is best.
 
-| Server | Found at |
-| --- | --- |
-| [LM Studio](https://lmstudio.ai) | The port and address set in LM Studio |
-| [Ollama](https://ollama.com) | `OLLAMA_HOST`, or port 11434 |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Port 8080 |
+**Only this computer.** The launcher refuses a model whose server has another computer's address, also when Pi knows it. It cannot see what a server does behind that address: Ollama's cloud models, or LM Studio with LM Link, can pass the work on to another machine.
 
-The model must be able to use tools and be loaded with at least 16k of context; 32k or more is better. Ollama gives Macs with little memory only 4k, so raise it in Ollama's settings. Models that Ollama runs in its cloud are never used.
+**Loading.** LM Studio may load a model by itself when a task arrives, which can take a lot of memory. The skill tells Claude to ask you first.
 
-With LM Link set up in LM Studio, another computer may run the model, so the launcher refuses until you set `allow_remote` below. It asks LM Studio's `lms` tool about that, and cannot tell without it. A server may load a model again if it dropped it while idle.
-
-If LM Studio asks for an API key, save the key in `~/.agentstrip/local.key`. It is sent only to a server on this computer; for another computer, name the file as `key_file` below. For another server or another computer, write `~/.agentstrip/local.json`; every line is optional:
-
-```json
-{
-  "url": "http://127.0.0.1:1234/v1",
-  "key_file": "~/path/to/a/file/with/the/key",
-  "model": "the id the server lists",
-  "allow_remote": false
-}
-```
-
-Another server must offer the OpenAI Responses API and list its models at `/v1/models`. If it is of another kind than the three above, the launcher cannot check whether a model is loaded or runs in a cloud, so name only a server you trust. The launcher never searches your network: another computer is used only if you name it here, or link it in LM Studio, and set `allow_remote` to `true`. The task and every file the model reads then go there.
-
-**Free the memory.** A loaded model keeps its memory while idle. Type `/strip free`, or press **Unload model** under Usage after a local run. That unloads the model the next run would use. In LM Studio it refuses while the model is at work, also for another program; Ollama finishes the current answer first; llama.cpp has to be closed by hand. The server stays on, and other programs that use the model lose it until you load it again.
+**Free the memory.** A loaded model keeps its memory while idle. Type `/strip free`, or press **Unload model** under Usage after a local run. That unloads Pi's default model. It works with LM Studio only, and refuses while the model is at work, also for another program.
 
 **This is not a privacy wall.** Claude writes the task and reads the answer, so both reach Anthropic, along with anything the answer quotes.
 
@@ -207,19 +188,18 @@ The strip makes no network calls of its own and sends nothing anywhere. On your 
 - remembers the last 200 commands Claude ran, in memory and for this session only, to tell which one started an agent;
 - opens a hand-off's notes, or shows its file in Finder, when you click (macOS only).
 
-The launcher for Codex, Gemini and Claude, `scripts/ask.py`, runs only when an agent asks another one. It:
+The launcher for Codex, Gemini, Claude and local models, `scripts/ask.py`, runs only when an agent asks another one. It:
 
 - starts that provider's own tool under your sign-in, so the task and what the helper reads go to that provider;
 - limits it with that tool's own switches. Codex can read any file you can, also outside the project; Gemini and Claude only the folders they are given;
 - keeps each conversation in `~/.agentstrip/runs`, and what helpers build in `~/.agentstrip/out`, until you delete them.
 
-The local launcher, `scripts/local.py`, runs only when Claude hands a task to a local model. It:
+For a local model, `scripts/ask.py` starts Pi in a macOS sandbox. It:
 
-- looks for a model server on this computer, or calls the one in your settings, and starts Codex with that server as its only model;
-- lets the model run commands without writing files or using the network. It can read any file you can, also outside the project;
-- keeps each run's task, steps and answer in `~/.agentstrip/runs` until you delete them;
-- unloads the model only when you press Unload model, type `/strip free` or ask for it. Nothing loads it again by itself unless the server is set to;
-- gives Codex an empty temporary home and turns its analytics off. In our tests Codex then contacted only the model server, but we cannot promise that for every version.
+- gives Pi a settings folder of its own in the run's folder, with only the server it needs. That copy can hold the server's key and is deleted when the round ends;
+- lets Pi and its commands write only in that folder, and reach only the model server's port on this computer. They can read any file you can, also outside the project;
+- leaves out Pi's extensions, skills, connectors and the project's own instructions;
+- unloads the model only when you press Unload model, type `/strip free` or ask for it (`scripts/free.py`).
 
 The OpenRouter launcher, `scripts/openrouter.py`, runs only when Claude hands a task to a model there. It:
 
@@ -234,13 +214,13 @@ The OpenRouter launcher, `scripts/openrouter.py`, runs only when Claude hands a 
 - An agent that a plain command starts can be missed if it lasts only a few seconds. One reached over SSH, over a web API or through another app's terminal is not seen. On Windows the search rests after an hour without a command. An agent of another session that was cut loose in the same second as a command here can show here too.
 - `scripts/ask.py` was tested live on macOS with Codex 0.180.0 and Claude. With Gemini only a refused run was tested live, because the quota was used up. As main agents, Antigravity and local models are untested.
 - On Windows, Codex reads and builds through `scripts/ask.py` from a normal desktop session. Over SSH it answers but could not run any command, with or without this launcher.
-- Local models: macOS only, one run at a time, no editing. Tested live only with LM Studio and Qwen4 35B, on Codex 0.180.0. Ollama and llama.cpp were built from their documentation and tested with stand-ins.
+- Local models: macOS only, no editing. Tested live only with Pi 1.12.0, LM Studio and Qwen4 35B. A plain `pi` command gets no row of its own, since macOS shows only its name.
 - OpenRouter: macOS only, one round per run, no editing. Tested on Codex 0.180.0 with a stand-in server, not yet with a real key. Which model answered and what it cost are read from Codex's own log, so a Codex update can break those two; the row then shows the model you asked for.
 - The mod API is young. A Claude Code update can break this.
 
 ## Develop
 
-`claude plugin validate .`, `claude plugin test .`, `python3 scripts/ask_test.py`, `python3 scripts/local_test.py` and `python3 scripts/openrouter_test.py`. The Python checks need macOS.
+`claude plugin validate .`, `claude plugin test .`, `python3 scripts/ask_test.py`, `python3 scripts/free_test.py` and `python3 scripts/openrouter_test.py`. The Python checks need macOS.
 
 ## License
 

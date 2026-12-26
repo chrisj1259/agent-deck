@@ -1,6 +1,6 @@
 {
   "name": "agentstrip",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Shows this session's subagents in a side pane, and teaches the main agent to work with Codex, Gemini, Claude, local models and OpenRouter, and can unload the local model",
   "types": "./types/index.d.ts"
 }

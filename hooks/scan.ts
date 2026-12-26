@@ -90,7 +90,7 @@ export function straysOf(root: string, all: Proc[], calls: readonly Call[], rows
       r.id === strayId(p)
       // The gpt-astra kind of helper is itself the Codex row.
       || (r.id === call?.agentId && r.brand === agent.brand && r.brand !== 'claude')
-      // A run of ask.py, local.py or openrouter.py: its folder is in the command. Until the folder is known, wait for it.
+      // A run of ask.py or openrouter.py: its folder is in the command. Until the folder is known, wait for it.
       || (r.rounds !== undefined && r.brand === agent.brand && (isLive(r) || (r.end ?? 0) >= p.began)
         && (!r.runDir || p.command.replace(/\\/g, '/').toLowerCase().includes(r.runDir.toLowerCase()))))
     return isShown ? [] : [{ ...agent, id: strayId(p), pid: p.pid, start: p.began, call }]

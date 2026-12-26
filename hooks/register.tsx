@@ -101,7 +101,7 @@ async function add($: $, agent: Agent) {
 const firstLine = (text: string) =>
   (text.split('\n').find(l => l.trim()) ?? '').replace(/[*_`#>]/g, '').trim().slice(0, 90)
 
-// ---- Codex, Gemini, local and OpenRouter runs, read from the run folder that scripts/ask.py, local.py or openrouter.py writes ----
+// ---- Codex, Gemini, local and OpenRouter runs, read from the run folder that scripts/ask.py or openrouter.py writes ----
 
 type Meta = { model?: string | null; rounds: { ok?: boolean; cost?: number | null; model?: string | null; error?: string | null; usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number } | null }[] }
 const readMeta = async ($: $, dir: string): Promise<Meta | undefined> => {
@@ -382,12 +382,12 @@ async function freeLocal($: $): Promise<string> {
   isFreeing = true
   await update($, noteAtom, () => '')
   await update($, freedAtom, () => -1)
-  const ran = await $.process.run(['python3', `${$.plugin.root}/scripts/local.py`, '--free']).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
+  const ran = await $.process.run(['python3', `${$.plugin.root}/scripts/free.py`]).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
   isFreeing = false
   const now = await $.clock.now()
   await update($, freedAtom, () => (ran.exitCode === 0 ? now : 0))
   if (ran.exitCode === 0) return `${ran.stdout.trim()}.`
-  const why = `The local model was not unloaded: ${ran.stderr.trim().replace(/^local\.py: /, '') || 'no reason given'}.`
+  const why = `The local model was not unloaded: ${ran.stderr.trim().replace(/^free\.py: /, '') || 'no reason given'}.`
   await update($, noteAtom, () => why)
   return why
 }
