@@ -264,6 +264,8 @@ def main():
             out, err = slow.communicate(timeout=20)
             assert slow.returncode == 1 and "It was stopped" in err, (slow.returncode, out, err)
             assert not (run / "pi/models.json").exists()
+        else:
+            check(2, "local models need macOS", "pi")
 
         (home / f"bin/agy{EXE}").unlink()
         check(6, "agy is not installed", "gemini")

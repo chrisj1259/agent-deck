@@ -532,6 +532,8 @@ def main():
     refuse_guest()
     if not a.brief.is_file() or not a.brief.read_text(encoding="utf-8", errors="replace").strip():
         ap.error("--brief must be a file with text in it")
+    if a.seat == "pi" and sys.platform != "darwin":
+        ap.error("local models need macOS for now")
     if a.seat == "pi" and a.write:
         ap.error("the pi seat cannot write; it cannot be given --write")
     if a.no_files and (a.cwd or a.read or a.write or a.network):
